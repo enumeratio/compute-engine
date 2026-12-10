@@ -401,53 +401,6 @@ The post-mortem counts 2,711 lines of Tycho that wait for this work.
 
 ## Symbolic computation
 
-### CE-148. A complex-valued function whose parts cannot be separated has no symbolic limit
-
-**Status:** ready; capability, small. Issue #396. Approved 2026-11-01.
-**Witness:** corpus; Proposed capability with issue #396.
-
-`complexLimitAtPosInf` (`symbolic/limit.ts`) separates the real and imaginary
-parts of a complex-valued function only for sums, products, quotients, integer
-powers and the exponential. So `Limit(t ↦ t·Gamma(2 + i·t), ∞)` stays
-unevaluated, although its limit is `0`; `.N()` gives a value near `0` for it.
-
-### CE-153. Contour integration does not certify the complex roots of most polynomials of degree 3 or more
-
-**Status:** ready; capability, small. PR #410. Approved 2026-11-01. **Witness:**
-corpus; Proposed capability with PR #410.
-
-`ce.contourIntegrate()` needs every root of a denominator in exact form. For a
-polynomial of degree 3 or more that is not even, it uses `solve()`, which
-returns only the real roots. The pole set is then not certified and the status
-is `unsupported`: `1/(z³ − 2)` and `z/(z⁷ − 1)` on `|z| = 2` stay unevaluated.
-An attempt that wrote the roots of `zⁿ − c` as `|c|^(1/n)(cos θ + i sin θ)` gave
-correct values, but took 1.2 s to 1.5 s for `n = 3` and reached the 5 s time
-limit for `n = 5` and `n = 7`. Most of the time goes to the exact sign tests and
-the Laurent expansions at points that contain `cos(2π/n)`. A fix needs a cheaper
-residue at a simple pole of `h(z)/(zⁿ − c)`, which is `h(p)·p/(n·c)`, computed
-before the Laurent kernel runs, and a measurement of where the remaining time
-goes.
-
-### CE-158. Definite integrals of `Abs` and `Sign`: undecided sign changes
-
-**Status:** ready; capability, small. Issue #352. Approved 2026-11-01.
-**Witness:** corpus; Proposed capability with issue #352.
-
-A definite integral whose integrand has `Abs(u)` or `Sign(u)`, with `u` linear
-or quadratic in the integration variable, is split at the points where `u`
-changes sign, and each piece is integrated with `Abs(u)` replaced by `±u` and
-`Sign(u)` by `±1` (`integrateAcrossKinks`, `library/calculus.ts`).
-
-- **CE-158.2** When the position of a sign change relative to the bounds cannot
-  be decided, the integral is not split. An antiderivative with a `Sign(u)` term
-  that depends on the variable then leaves the integral unevaluated, because
-  `F(b) − F(a)` includes the jump of that term if the sign change is between the
-  bounds. Examples: `\int_2^a |x|\cos x\,dx` (it gave
-  `\sin(a)|a| + \cos(a)\operatorname{sgn}(a) - 2\sin 2 - \cos 2`, correct for
-  `a > 0` and wrong for `a < 0`) and `\int_0^1 |x - c|\cos x\,dx`. A conditional
-  value (a `When` over the sign of `a`, or of `c`), or a use of the assumptions
-  on `a`, would give these a value again.
-
 ### CE-168. Wester problems with no CE API: periodic decimals, real QE, matrix functions, tests
 
 **Status:** waits for user (design); capability. Decision 2026-07-05: do not
@@ -861,49 +814,6 @@ a member, which is a convention to settle first.
 
 ## Numeric evaluation and special functions
 
-### CE-186. Oscillatory integrals whose lobe sums have no period or converge slowly are `NaN`
-
-**Status:** ready; capability, small. User decision 2026-10-04: until a method
-gives a value, the result stays `NaN`; do not let these integrals fall back to
-Monte Carlo. Issue #405. Approved 2026-11-01. **Witness:** corpus; Proposed
-capability with issue #405; result is an honest `NaN` by user decision.
-
-Both cases are in `integrateSemiInfiniteOscillatory`
-(`numerics/oscillatory-quadrature.ts`). Monte Carlo gave wrong values with small
-errors for them (`-0.033 ± 0.027` for `∫_{100}^∞ sin t·cos 3t/t dt`, true value
-`-0.0019`; `0.072 ± 0.018` for `∫₀^∞ sin t·cos(√2·t)/t dt`, true value 0).
-
-- **CE-186.1** Two frequencies whose ratio is not rational:
-  `∫₀^∞ sin t·cos(√2·t)/t dt = 0` and `∫₀^∞ sin t·cos(√3·t)/√t dt` are `NaN`.
-  The lobes of such an integrand have no period, so their sums are not
-  accelerated by the ε-algorithm (the values move irregularly) or by the Levin
-  u-transform of the sums of one period of lobes (there is no period). After
-  2000 lobes, the routine returns `NaN` rather than a value with an error that
-  is too small. `(sin t + sin(√2·t))/t` has a value after 2000 lobes, with an
-  error of `6.8e-6`.
-- **CE-186.2** A lower bound far from 0 with lobes that repeat a pattern: from
-  0, `∫ sin t·cos 3t/t dt`, `∫ sin t·(2 + cos t)/t dt` and
-  `∫ (sin t + sin 2t)/t dt` have a value. From `a = 100`, `1000` or `10⁴` they
-  are `NaN`. The sums of their lobes converge as `1/k`, so the ε-algorithm does
-  not find the integral, and they need the Levin u-transform of the block sums
-  (`blockLevin`). Far from 0, the block sums decrease slowly in the index `j` of
-  the block (as `(a/W + j)^(−2)`, with `W` the width of a block), the estimate
-  of the exponent of the decrease is less than `LEVIN_MIN_BLOCK_DECAY`, and no
-  Levin value is returned. `∫ₐ^∞ sin(t/2)·cos 2t/t dt` has a value from these
-  bounds, because its ε values converge. A Levin u-transform with the index
-  shifted by `a/W` was tried and not kept: for `sin t·(2 + cos t)/t` from `10⁴`
-  its value was `1.8e-4` from the integral, with a range of its values of only
-  `7e-8`.
-
-A method that does not depend on the lobes is necessary. Possible methods:
-
-- write the integral as `∫ₐ^X f + ∫_X^∞ f` and find the tail from an asymptotic
-  expansion of `f`;
-- accelerate the partial integrals `∫ₐ^X f` as a function of `X` (Sidi's mW
-  transformation with a period of each frequency);
-- when the integrand is a known product of sines and cosines, write the integral
-  as the sum of the integrals of each frequency.
-
 ## Compilation
 
 ### CE-715. The `bigint` compile mode: the shapes it declines
@@ -985,27 +895,6 @@ type, and the capture of bindings (question Q11 of
   constructor refuses compilation. Annotating the parameter with its numeric
   tuple type restores compilation. A better proof here does not need a change to
   the slot policy, and must not treat omission as missing data.
-
-### CE-233. Integer and string operators that the JavaScript target does not lower (Epsil corpus)
-
-**Status:** ready; capability. Approved 2026-11-01. **Witness:** corpus; Epsil
-corpus report counts declines from missing integer and string lowerings
-(`IntegerDigits` 7, ..); a corpus decline. State is proposed.
-
-In the Epsil corpus report (`npm run epsil:corpus-report`, run of 2026-10-06),
-46 of the 59 compile declines come from a missing lowering. Operators the corpus
-uses that the JavaScript target does not lower, by number of programs blocked:
-`IntegerDigits` 7, `StringSplit` 3, `Set` 3, `Simplify` 3, `Divisors` 2,
-`UnicodeScalars` 2, `NumberFrom` 2, `N` 2, `DigitSum` 2, and one each of
-`Iterate`, `IntegerString`, `Permutations`, `LinearSolve`, `FactorInteger`,
-`PolynomialQuotient`, `Factor`, `Solve`. The symbolic ones are expected; the
-integer and string ones are candidates for a lowering.
-
-The other declines are typing refusals: `At` on a value not provably an indexed
-collection, 4; `String`/`Characters` on a value not provably text, 5; a `Loop`
-or `Sum` bound that is not a finite number, 4; multi-index `At`, 2; a `Find`
-over an infinite range; a `Sort` of characters; a mixed-string ordering; a
-`Filter` over a value that may be text.
 
 ### CE-568. CSE: share a pure call across the statements of a `Block`
 
@@ -1362,30 +1251,34 @@ place, a conformance lives on the record of its owner, and the repair code
 goes. Steps: spec, section 9. A prototype of an earlier form measured the test
 changes and the cost (spec, section 8).
 
-### CE-1664. Epsil editor completion: fewer names where few fit, better matching, richer insertion
+### CE-2642. Epsil completion finds a name of the engine by its description
 
-**Status:** ready (approved 2026-11-21); capability, L. Sub-items in priority
-order; CE-1664.11 last. Builds on CE-1661 (the `fit` field, the types of
-unannotated names, functions judged by signature) and CE-1663 (members after
-`.`). File: `src/epsil/completion.ts`; tests in
-`test/epsil/editor/completion.test.ts`. **Witness:** plausible;
-`epsilCompletions` lists all of about 600 names at each position below, where
-the context allows a few.
+**Status:** waits for user (approval); capability, S.
 
-`epsilCompletions` knows an expected type at a call argument and at a declared
-value; at the positions below it has none, and the menu lists every name of the
-program and the library.
+`epsilCompletions()` finds a standard-library name by a keyword of its
+definition or a word of the first paragraph of its description (`adjoint`
+gives `conjugateTranspose`; `matchedTerm`). A name that the engine defines
+above the standard library (a function of a prelude that the host ran, a
+name declared with `ce.declare()`) has a description too, from its `///`
+comment or its definition, but is found by its name only. Give these
+entries (`engineEntries()` in `src/epsil/completion.ts`) search terms as
+`libraryEntries()` does. A prelude's descriptions are few, so the
+common-word rule (a word in more than 20 descriptions is not a term) needs
+the counts of the library and the engine together. Tests in
+`test/epsil/editor/completion.test.ts`.
 
-- **CE-1664.8** A function found by what it does: match the library description
-  and keywords (`adjoint`, `rref`, `norm`), ranked below the name matches.
-- **CE-1664.9** Order among the names that fit: common functions first (`sqrt`,
-  `sin`, `plot`, `map`), from counts of the names in Tycho's documents;
-  alphabetical today.
-- **CE-1664.10** Inferred types shown inline (`const another = 5  : integer`), a
-  new query for the host, from the same inference as CE-1661.
-- **CE-1664.11** LaTeX commands inside a `$…$` island (`$\fr` gives `\frac`),
-  from MathLive's command list. Lowest priority: the interactive math editor
-  covers LaTeX input.
+### CE-2644. A host supplies the LaTeX commands that completion offers in a `$…$` island
+
+**Status:** waits for user (approval); capability, S.
+
+In a `$…$` island, `epsilCompletions()` offers the commands that the LaTeX
+parser of the engine reads (`latexCommands()` in `src/epsil/completion.ts`,
+about 250). An editor whose math input knows more commands (MathLive's list)
+or other ones cannot offer them. Add an option of `epsilCompletions()` that
+gives the list of commands, each with an optional detail, in place of the
+engine's list or added to it; the choice between the two is part of the
+work. The `parseLatex` option of the island parser is the precedent for an
+option that replaces what the engine gives.
 
 ### CE-2178. Epsil imports from a file, and the export of types
 
@@ -1477,90 +1370,6 @@ less per line than the rest of `src/` (2026-10-29 to 11-29).
 - **CE-2042.3** Merge the files of each topic into one, keep one test per
   case, and keep one or two values per function in the engine tests (the
   wiring). Slowest topics first.
-
-### CE-314. Worker threads for parallel numeric kernels: the Epsil route and the API name
-
-**Status:** ready; capability. User decision 2026-10-20: the Epsil asynchronous
-route waits for Tycho's integration feedback. Tycho's feedback is written
-(2026-10-24, Tycho commit `74eea7228`; moved 2026-10-26 to
-`~/dev/tycho/docs/COMPUTE_ENGINE_LOG.md`, section "Two standing Tycho-side
-follow-ups closed on 2026-10-24 and 2026-10-25": `FindFit.evaluateAsync()` on CE
-0.164.0 and `broadcastAsync()` on CE 0.165.0). Tycho has nothing pending on this
-entry. Its asks (a time limit and event-loop turns on the asynchronous routes,
-`inline: false`, `willUsePool()`, `shippable`, and the `route` of a batch or a
-fit) are done; CE-430 is what remains of them. Plan:
-`docs/plans/2026-10-20-worker-kernel-pool.md`,
-`docs/plans/2026-10-20-findfit-global-grid.md`. **Witness:** corpus; Ready with
-user decision 2026-10-20 in status; Tycho row 441; only CE-314.1 (c) remains
-open.
-
-A compiled function evaluated over an array of inputs, and the starts of a
-`FindFit` global search, are pure-number work that worker threads run in
-parallel. Steps 1 to 5 of the design are done: `broadcast`/`broadcastAsync` on
-compiled results, `INTERVAL_KIND`, `createIntervalRuntime`, `createKernelPool`,
-`ce.workers`, the `kernel-worker` entry, and `FindFit.evaluateAsync()`, which
-scans on `ce.workers` (1,000 rows over `[0.3, 628]` in 65 ms on 8 workers, 233
-ms inline). The default pool size is `hardwareConcurrency - 1`, capped at 8.
-There is no whole-engine worker protocol for now.
-
-Sizes measured 2026-10-20 (`benchmarks/workers/*.mts`): an implicit plot of
-512×512 interval cells takes 152 ms serially and 27 ms on 8 workers; a 5-point
-fit or a 2000-column plot takes under 10 ms and cannot gain. Tycho caps fits at
-10 000 rows and samples 500 for the global search.
-
-- **CE-314.1** The Epsil asynchronous route. Epsil has no keyword for parallel
-  execution: the engine decides from purity, compilability and size, as it does
-  for compilation (design section 5.7). Tycho row 441 (filed 2026-10-24, Tycho
-  commit `aa31fffac`) asks for it: a notebook Epsil cell runs through
-  `executeEpsil` on the main thread under a 2 s limit, so one large batch of
-  independent values (a map over 100 000 elements, a large sum, a grid of
-  samples) cannot finish. Ask: run such a batch on `ce.workers` with the same
-  result as on the calling thread, and an asynchronous run of the program with
-  an abort signal. READY when an Epsil cell that maps a costly function over 100
-  000 elements runs on the pool from an engine inside a worker, with the same
-  values and faster than on one thread. Measured 2026-10-24:
-  `sum(map(x => N(sin(x) + x^2), 1..100000))` takes 4.3 s on one thread with the
-  default precision, because the marked tier of the `Map` auto-compilation
-  (`map-auto-compile.ts`) declines when the engine prefers bignums; with
-  `ce.precision = 'machine'` every element runs compiled and the program takes
-  0.2 s. The pool route must answer which precision it runs at. Done 2026-10-24
-  (first step): `executeEpsilAsync(ce, source, { signal })`
-  (`src/epsil/execute-epsil.ts`), and `evaluateAsync` handlers for `Assign` and
-  `Declare`, so that `let fit = findFit(…)` takes the asynchronous route of its
-  value. Left: (a) the pool route of a large `Map`/`Sum` drain. User decision
-  2026-10-24: machine precision only (the rule of the marked tier). A prototype
-  was written and measured on 2026-10-24 (not landed; worktree
-  `/tmp/wt-ce3141`): before the drain of `Sum(Map(f, xs))` on the asynchronous
-  route, the pool computes the compiled `f` over the source (`Apply(literal, x)`
-  compiled to a `broadcast` result), and the runner of `map-auto-compile.ts`
-  reads the values by position. Values identical to one thread, but no useful
-  gain: for 100,000 elements at machine precision, `N(sin(x) + x^2)` took
-  209–235 ms on one thread and 241–259 ms with a pool of 4; bodies of special
-  functions 257 → 241 ms and 364 → 290 ms. A compiled element costs under 1 µs;
-  the drain itself (the runner's checks, boxing the value, adding the term)
-  costs 2 to 3 µs per element on the calling thread. The drain cost is now gone
-  for `Sum` (2026-10-24: the sum of a compiled `Map` is computed on doubles,
-  about 45 ms for 100,000 elements), so the pool route could pay only for a
-  costly compiled body. User decision 2026-10-24: a body with a loop or an inner
-  collection stays interpreted, because its compiled values can differ from the
-  interpreter's `N` in the last digits (measurements: an exact loop sum
-  `1.066407470350872` against the compiled `1.0664074703508735`, an exact
-  product `231` against `230.99999999999994`). So the pool route of (a) is NOT
-  DONE, by decision, and its prototype is not kept. (c) While
-  `executeEpsilAsync` waits on a statement, the engine keeps the fields of the
-  run (`_epsilBatchId`, `_epsilStatementResultHook`, `_epsilDeclarationRoute`),
-  because the asynchronous parts of the statement read them after their own
-  waits; other work on the engine during the wait would see them, so the
-  documentation forbids it. Lifting the limit means carrying the three fields
-  with the asynchronous evaluation, as its context stack carries the deadline
-  frame (`deadlineFrameOf()`, `evaluation-epoch.ts`). Part 2 of row 441 (a pool
-  for an engine inside a dedicated worker) needed no change: tested in Node and
-  in three browsers on 2026-10-24
-  (`test/compute-engine/concurrency/ce-314-3-nested-pool.test.ts`,
-  `benchmarks/workers/nested-pool-browser-probe.mjs`) and documented in
-  `cortexjs.io/docs/compute-engine/13-guide-compile.md`.
-- The name stays `broadcast`/`broadcastAsync` (Tycho's feedback 2026-10-24: "one
-  formula, many points"; `runMany` says less).
 
 ### CE-350. Bignum kernels: remaining speed-ups against mpmath
 

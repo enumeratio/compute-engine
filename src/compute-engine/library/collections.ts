@@ -45,6 +45,7 @@ import {
   withEvaluationEffects,
 } from '../effects-registry.js';
 import {
+  elementMemoAt,
   memoDepsStillValid,
   snapshotMemoDeps,
 } from '../boxed-expression/collection-element-memo.js';
@@ -369,6 +370,7 @@ import {
   isAbsentValue,
   isDictionary,
   isFunction,
+  isNaNPointValue,
   isNumber,
   isObject,
   isMutableArray,
@@ -4371,8 +4373,23 @@ function* iterateAtSteps(
   // loop used to stop one step early, so `at(1)` handed back the INITIAL
   // value and every `at`-served route (`Take`, indexing,
   // materialization) was shifted one element against `each()`.
+  //
+  // On the synchronous route, the read starts from the element `index - 1`
+  // when the element memo of `expr` holds it (`elementMemoAt()`), which a
+  // read by position of a pure instance keeps: reading the positions 1 to
+  // `n` in order (`Take(Iterate(f, x0), n)`) then applies `f` `n` times,
+  // not about n²/2 times. The memo holds an element only while it is the
+  // value that the loop would compute.
+  let start = 1;
   let acc = expr.op2 ?? expr.engine.Nothing;
-  for (let i = 1; i <= index; i++)
+  if (route === undefined && index >= 2) {
+    const previous = elementMemoAt(expr, index - 1);
+    if (previous !== undefined) {
+      start = index;
+      acc = previous;
+    }
+  }
+  for (let i = start; i <= index; i++)
     acc = yield* iterateStep(expr, f, i, acc, route);
   return acc;
 }
@@ -11250,6 +11267,21 @@ function optionalFieldAbsenceMarker(
   return absentMarkerIsNumeric(fieldType, undefined)
     ? ce.NaN
     : domainAbsenceMarker(ce, fieldType);
+}
+
+/** True when `written`, the type of an operand as written, is a tuple type
+ *  with an element named `name`. */
+function isTupleCoordinateName(
+  written: Type | undefined,
+  name: string
+): boolean {
+  if (written === undefined) return false;
+  const t = resolveTypeAlias(written);
+  return (
+    typeof t === 'object' &&
+    t.kind === 'tuple' &&
+    t.elements.some((x) => x.name === name)
+  );
 }
 
 /** True when `idx` is a collection index (an integer gather or boolean mask),
@@ -18619,9 +18651,27 @@ export const COLLECTIONS_LIBRARY: SymbolDefinitions = {
         );
       }
 
-      // An ABSENT base propagates the marker, exactly as a chained `At` does
-      // (`d.zz.x` ≡ `d["zz"]["x"]` even through the miss).
-      if (isAbsentValue(base)) return base;
+      // An ABSENT base gives the absent value of the read as written, as a
+      // chained `At` does at its last index (`chainAbsorbMarker()`), so
+      // `d.zz.b` ≡ `d["zz"]["b"]` even through the miss: `NaN` for a numeric
+      // field. A `NaN` point is the absent value of a point field
+      // (`domainAbsenceMarker()`), so a read of one of its coordinates
+      // (`d.zz.p.x`) is absent too; any other name on a `NaN` point (a
+      // protocol property) takes the tuple arm below. A read whose type does
+      // not show its domain keeps the marker of the base.
+      if (
+        isAbsentValue(base) ||
+        (isNaNPointValue(base) &&
+          isFunction(expression) &&
+          isTupleCoordinateName(expression.ops[0]?.type.type, name))
+      ) {
+        const t = isFunction(expression)
+          ? stripMissingFromType(expression.type.type)
+          : 'unknown';
+        if (t !== 'unknown' && t !== 'any' && t !== 'never' && t !== 'error')
+          return domainAbsenceMarker(ce, t);
+        if (isAbsentValue(base)) return base;
+      }
 
       // A plain dictionary/record VALUE: exactly `d["x"]` — delegate to `At`
       // so the two surfaces can never drift (absence markers included).
@@ -18670,11 +18720,32 @@ export const COLLECTIONS_LIBRARY: SymbolDefinitions = {
         );
       }
 
+      /** The error of a name that a tuple does not have, after the protocol
+       * rungs. The message names the elements that have a name; a tuple
+       * with no named elements has no field (CE-2638). */
+      const tupleFieldError = (names: string): Expression =>
+        property() ??
+        protocolFunctionFieldError(ce, base.type.type, name, base.toString()) ??
+        ce.error(
+          names === ''
+            ? ['unknown-field', name]
+            : ['unknown-field', name, names],
+          base.toString()
+        );
+
       const rt = fieldBearingType(base.type.type);
       if (rt === undefined) return undefined; // unknown operand: stay symbolic
       // A settled non-field-bearing operand: a protocol property if one
-      // answers, else the static defect it has always been.
-      if (rt === 'none')
+      // answers, else the static defect it has always been. A plain tuple
+      // with no named elements is a tuple too, so the type error would say
+      // that a tuple was expected and a tuple was given: it gets the error of
+      // a name that the tuple does not have, also through a type alias. A
+      // value of a nominal type defined as such a tuple keeps the type error,
+      // which names the type.
+      if (rt === 'none') {
+        const t = resolveTypeAlias(base.type.type);
+        if (typeof t === 'object' && t.kind === 'tuple')
+          return tupleFieldError('');
         return (
           property() ??
           ce.typeError(
@@ -18683,6 +18754,7 @@ export const COLLECTIONS_LIBRARY: SymbolDefinitions = {
             base
           )
         );
+      }
 
       // A settled OBJECT type whose VALUE is not (yet) a `BoxedObject` — an
       // unresolved symbol, a call that has not been evaluated. Only the
@@ -18736,15 +18808,10 @@ export const COLLECTIONS_LIBRARY: SymbolDefinitions = {
       if (rt.kind === 'tuple') {
         const i = rt.elements.findIndex((x) => x.name === name);
         if (i < 0)
-          return (
-            property() ??
-            protocolFunctionFieldError(
-              ce,
-              base.type.type,
-              name,
-              base.toString()
-            ) ??
-            ce.error(['unknown-field', name], base.toString())
+          return tupleFieldError(
+            rt.elements
+              .flatMap((x) => (x.name === undefined ? [] : [x.name]))
+              .join(', ')
           );
         // A tagged nominal value spreads its tuple payload inline
         // (`["pt", 1, 2]`); a plain `Tuple` value has the same shape.
@@ -23834,7 +23901,8 @@ export const COLLECTIONS_LIBRARY: SymbolDefinitions = {
       // The walk is shared with the asynchronous route (`iterateCells`).
       iterator: (expr) =>
         iterateCells(expr, undefined) as Iterator<Expression, undefined>,
-      // @todo: use cache
+      // A read starts from the element before it when the element memo
+      // holds it (see `iterateAtSteps`).
       at: (expr, index) =>
         runUnyielding(iterateAtSteps(expr, index, undefined)),
       // On the asynchronous route, an `Iterate` whose function can apply an

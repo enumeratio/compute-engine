@@ -324,6 +324,10 @@ Program and Block declarations may reserve uninitialized slots (accepted
 uses an initializer or a unique later straight-line initialization before any use.
 It does not search branches, loops or calls. Reading an uninitialized slot gives
 `read-before-initialization` at runtime; there is no symbolic read of that slot.
+A slot declared with an initializer is uninitialized until its `Declare` runs,
+so a function called before it that reads the slot gives the same error
+(`Block(Declare(a, "unknown", g()), Declare(c, "unknown", 2))` with `g` reading
+`c`).
 Compilation conservatively declines source declarations without an initializer,
 except signatures paired with their function definitions. Standalone `Declare`
 outside these sequences retains `declaration-without-value`.
@@ -1922,7 +1926,15 @@ and is read as data (not a number, a collection, a function, `expression`,
 parameter, the answer a user function gives for the same argument. A
 declared `handle`, a resolved `propagate`, an operator that holds its
 operands (`lazy`, a hold class other than `evaluate`) and a function literal
-are exempt. The Epsil static check reports a possibly absent argument at
+are exempt. An expression transformer (`Expand`, `ExpandAll`,
+`PiecewiseExpand`, `Factor`, `Together`, `Distribute`, `Cancel`,
+`PartialFraction`, `Apart`, `TrigExpand`, `TrigToExp`, `TrigReduce`) holds
+its operand but gives the same error itself when the operand it reduced
+(`reduceTransformerOperand`) has the static type `missing`
+(`absentTransformerOperandError`, `boxed-expression/utils.ts`; CE-70):
+`Expand(At(["a", "b"], 5))` is refused. The operand is not evaluated, so an
+operand absent only by its value is given back. The Epsil static check
+reports a possibly absent argument at
 such a parameter, as it does at a `function`'s annotated parameter
 (decision P3), and narrows a symbol an `isMissing` guard proves present
 (`presence-narrowing.ts`). The presence assertion `x?!` (`AssertPresent`,

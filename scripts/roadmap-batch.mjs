@@ -40,7 +40,10 @@
  * after it that can start have run.
  *
  * The brief's parts that depend on the machine are filled in here: the path
- * of the main tree (`{{REPO}}`), the commands that link and remove the
+ * of the main tree (`{{REPO}}`), the path of the session's worktree (`{{WT}}`,
+ * under `.claude/worktrees/` of the main tree, so that Claude Code loads the
+ * `AGENTS.md` files there as it does in the main tree; it loads none in a
+ * worktree outside the repo), the commands that link and remove the
  * `node_modules` of a worktree (`{{LINK}}`, `{{REMOVE}}`: a junction on
  * Windows, which `git worktree remove --force` would follow), and the notes on
  * the machine (`{{MACHINE}}`: Windows, no `~/dev/cortexjs.io`, `--secondary`).
@@ -79,7 +82,7 @@
  *
  * Output, in `--out <dir>`: for each item, `<id>.jsonl` (the session's
  * stream-json output), `<id>.err`, and `<id>.report.md` (the session's last
- * message), where a run of the full suite has the id `suite-<n>`; and
+ * message that has a `Result:` line, else its last message), where a run of the full suite has the id `suite-<n>`; and
  * `summary.md`, one line per item and per run of the suite, written as they
  * end.
  *
@@ -393,17 +396,18 @@ const nameOf = (item) => `cebatch-${item.id.slice(3)}`;
 // The parts of the brief that depend on the machine (see the header).
 const windows = process.platform === 'win32';
 const repoPath = repo.replaceAll('\\', '/');
+const worktreeOf = (name) => `${repoPath}/.claude/worktrees/wt-${name}`;
 const linkOf = (name) =>
   windows
     ? // `ln -s` in Git Bash copies the directory: a junction instead.
-      `powershell -NoProfile -Command "New-Item -ItemType Junction -Path '$(cygpath -w /tmp/wt-${name}/node_modules)' -Target '$(cygpath -w ${repoPath}/node_modules)'" > /dev/null`
-    : `ln -s ${repoPath}/node_modules /tmp/wt-${name}/node_modules`;
+      `powershell -NoProfile -Command "New-Item -ItemType Junction -Path '$(cygpath -w ${worktreeOf(name)}/node_modules)' -Target '$(cygpath -w ${repoPath}/node_modules)'" > /dev/null`
+    : `ln -s ${repoPath}/node_modules ${worktreeOf(name)}/node_modules`;
 const removeOf = (name) =>
   windows
     ? // `git worktree remove --force` follows a junction and deletes the
       // files of its target, the `node_modules` of the main tree.
-      `cmd //c rmdir "$(cygpath -w /tmp/wt-${name}/node_modules)" && git worktree remove --force /tmp/wt-${name}`
-    : `git worktree remove --force /tmp/wt-${name}`;
+      `cmd //c rmdir "$(cygpath -w ${worktreeOf(name)}/node_modules)" && git worktree remove --force ${worktreeOf(name)}`
+    : `git worktree remove --force ${worktreeOf(name)}`;
 const machineNotes = [
   ...(windows
     ? [
@@ -433,6 +437,7 @@ const briefOf = (item) =>
     .replaceAll('{{REMOVE}}', removeOf(nameOf(item)))
     .replaceAll('{{ID}}', item.id)
     .replaceAll('{{TITLE}}', item.title)
+    .replaceAll('{{WT}}', worktreeOf(nameOf(item)))
     .replaceAll('{{NAME}}', nameOf(item));
 
 /** The full hash of the HEAD of the main tree. */
@@ -462,6 +467,7 @@ const suiteBriefOf = (name, base) =>
         encoding: 'utf8',
       }).trim() || '- (no commit)'
     )
+    .replaceAll('{{WT}}', worktreeOf(name))
     .replaceAll('{{NAME}}', name);
 
 mkdirSync(values.out, { recursive: true });
@@ -588,17 +594,24 @@ function writeStatus(finished = null) {
   }
 }
 
-/** The session's last message and its cost, from the stream-json output. */
+/** The session's last result event (its cost and error state), from the
+ *  stream-json output, with `report`: the text of the last result that has
+ *  a `Result:` line. A session can print a later result after its report (a
+ *  scheduled wake-up that finds nothing to do), and that text is not the
+ *  report. */
 function finalResult(jsonlFile) {
   let result;
+  let report;
   for (const line of readFileSync(jsonlFile, 'utf8').split('\n')) {
     if (!line.startsWith('{')) continue;
     try {
       const event = JSON.parse(line);
-      if (event.type === 'result') result = event;
+      if (event.type !== 'result') continue;
+      result = event;
+      if (/^Result:/m.test(String(event.result ?? ''))) report = event.result;
     } catch {}
   }
-  return result;
+  return result && { ...result, report };
 }
 
 /** The text of a usage limit when the session ended on one ("You've hit
@@ -704,7 +717,7 @@ function launch(entry) {
     try {
       result = finalResult(jsonl);
     } catch {}
-    const text = result?.result ?? '(no result message)';
+    const text = result?.report ?? result?.result ?? '(no result message)';
     writeFileSync(join(values.out, `${item.id}.report.md`), text + '\n');
     const limit = usageLimit(result);
     if (limit !== undefined && limitReached === undefined) {
