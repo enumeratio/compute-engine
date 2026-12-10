@@ -26,6 +26,15 @@ import { holdsKindValue, residueFoldOrKeep } from './residue-class.js';
 import { factorRationalExpression } from '../polynomial/boxed-factor.js';
 import { isMergeable } from './effects-of.js';
 import { isLibraryOperator } from '../library-shadowing.js';
+import {
+  MPoly,
+  mpolyAndDenominatorFromExpanded,
+  mpolyToBoxed,
+} from './multivariate-poly.js';
+import { squareFreeFactorization } from './multivariate-square-free.js';
+import { factorSparseRationalPolynomial } from '../polynomial/factor-multivariate.js';
+import { rationalCoefficient } from '../polynomial/exact-field.js';
+import { checkDeadlineEvery } from '../../common/interruptible.js';
 
 function hasNonTrivialRadical(value: unknown): boolean {
   return (
@@ -737,12 +746,15 @@ export function factorPolynomial(
 /**
  * The body of `factorPolynomial()`. When `useRationalRoots` is `false`, the
  * rational-root step is skipped: `factorByRationalRoots()` uses this for a
- * quotient that it knows has no rational root left.
+ * quotient that it knows has no rational root left. When `useSquareFree` is
+ * `false`, the square-free step is skipped: `factorBySquareFree()` uses this
+ * for a factor that it knows is square-free.
  */
 function factorPolynomialWith(
   expr: Expression,
   variable: string | undefined,
-  useRationalRoots: boolean
+  useRationalRoots: boolean,
+  useSquareFree = true
 ): Expression {
   // If no variable was specified, try to infer it. Most factoring
   // strategies (content extraction, quadratic, rational roots) require a
@@ -820,8 +832,137 @@ function factorPolynomialWith(
     }
   }
 
+  if (useSquareFree) {
+    const squareFree = factorBySquareFree(expr);
+    if (squareFree !== null) return squareFree;
+  }
+
   // Fall back to existing factor function (GCD-based)
   return factor(expr);
+}
+
+/**
+ * Factor a sum that is a polynomial with rational coefficients in two or
+ * more unknowns by its square-free factorization
+ * (`squareFreeFactorization()`), then split each square-free factor in two
+ * or more unknowns into irreducible factors with `splitByKronecker()`, and
+ * factor each factor with `factorPolynomial()`: x²y + 2xy + x + 2 →
+ * (x + 2)(xy + 1), x² + 2xy + y² + 3x + 3y + 2 → (x + y + 1)(x + y + 2). A
+ * factor in one unknown is factored fully. A square-free factor that
+ * `splitByKronecker()` gives up on stays as one factor.
+ * `null` when `expr` is not such a polynomial, or when it stays one
+ * square-free factor (irreducible, or over the limits of
+ * `splitByKronecker()`). Each factor is factored without this step, because
+ * it is square-free and its content in each unknown is 1.
+ */
+function factorBySquareFree(expr: Expression): Expression | null {
+  if (!isFunction(expr, 'Add')) return null;
+  const vars = [...expr.unknowns].sort();
+  if (vars.length < 2) return null;
+  const read = mpolyAndDenominatorFromExpanded(expand(expr), vars);
+  if (read === null) return null;
+  const result = squareFreeFactorization(read.poly);
+  if (result === null) return null;
+
+  const ce = expr.engine;
+  let numerator = result.unit;
+  let denominator = read.denominator;
+  const split: [MPoly, number][] = [];
+  const budget = { operations: KRONECKER_MAX_OPERATIONS };
+  for (const [f, k] of result.factors) {
+    const kronecker = splitByKronecker(ce, f, budget);
+    if (kronecker === null) {
+      split.push([f, k]);
+      continue;
+    }
+    numerator *= kronecker.coefficient[0] ** BigInt(k);
+    denominator *= kronecker.coefficient[1] ** BigInt(k);
+    for (const g of kronecker.factors) split.push([g, k]);
+  }
+  if (split.length === 1 && split[0][1] === 1) return null;
+
+  const factors: Expression[] = [ce.number([numerator, denominator])];
+  for (const [f, k] of split) {
+    const factored = factorPolynomialWith(
+      mpolyToBoxed(ce, f),
+      undefined,
+      true,
+      false
+    );
+    const parts = isFunction(factored, 'Multiply') ? factored.ops : [factored];
+    for (const part of parts)
+      factors.push(k === 1 ? part : ce.function('Power', [part, ce.number(k)]));
+  }
+  return mergeEqualFactors(ce, factors);
+}
+
+/**
+ * The limits of `splitByKronecker()`: the degree of the polynomial in one
+ * unknown that the Kronecker substitution makes, and the number of
+ * arithmetic steps, shared by all the square-free factors of one
+ * `factorBySquareFree()` call. A square-free factor that exceeds them is not
+ * split. The expanded form of (x⁴y³z² + x + y + z)(x³ + y⁴z³ + 2), a
+ * substitution of degree 383, needs between 30 and 35 million steps (about
+ * 0.4 s).
+ *
+ * The step limit bounds one call of `factorBySquareFree()`, not a `Factor`
+ * or a `simplify()` of a larger expression: `factorPolynomial()` can reach
+ * `factorBySquareFree()` several times (`refactorProductFactors()`,
+ * `factorExpression()`, `partialFraction()`), and each call has its own
+ * budget.
+ */
+const KRONECKER_MAX_DEGREE = 512;
+const KRONECKER_MAX_OPERATIONS = 40_000_000;
+
+/**
+ * Split a square-free polynomial `f` in two or more unknowns into its
+ * irreducible factors over Q with `factorSparseRationalPolynomial()`
+ * (Kronecker substitution, each candidate factor certified by trial
+ * division). Gives the coefficient as `[numerator, denominator]` and the
+ * primitive factors, each with multiplicity 1. `null` when `f` has fewer than
+ * two unknowns, when it is irreducible, or when the work exceeds the limits
+ * above. `budget.operations` is the number of steps left, and the steps
+ * spent are taken from it. The work stops at the deadline of the evaluation,
+ * as `factorRationalExpression()` does.
+ */
+function splitByKronecker(
+  ce: Expression['engine'],
+  f: MPoly,
+  budget: { operations: number }
+): { coefficient: [bigint, bigint]; factors: MPoly[] } | null {
+  const used = f.vars.filter((_, i) => f.degreeIn(i) > 0).length;
+  if (used < 2 || budget.operations <= 0) return null;
+  const result = factorSparseRationalPolynomial(
+    {
+      variables: f.vars,
+      terms: [...f.terms].map(([key, c]) => ({
+        exponents: MPoly.exp(key),
+        coefficient: rationalCoefficient(c),
+      })),
+    },
+    {
+      maxDegree: KRONECKER_MAX_DEGREE,
+      maxOperations: budget.operations,
+      check: () => checkDeadlineEvery(ce._deadlineFrame, 0x3ff),
+    }
+  );
+  budget.operations -= result.operations;
+  if (result.status !== 'complete') return null;
+  const factors: MPoly[] = [];
+  for (const { polynomial, multiplicity } of result.factors) {
+    const g = new MPoly(f.vars);
+    for (const t of polynomial.terms) {
+      // The factors are primitive polynomials with integer coefficients
+      if (t.coefficient.denominator !== 1n) return null;
+      g.terms.set(MPoly.key([...t.exponents]), t.coefficient.numerator);
+    }
+    for (let i = 0; i < multiplicity; i++) factors.push(g);
+  }
+  if (factors.length < 2) return null;
+  return {
+    coefficient: [result.coefficient.numerator, result.coefficient.denominator],
+    factors,
+  };
 }
 
 /**

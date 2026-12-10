@@ -1169,6 +1169,28 @@ export interface IComputeEngine {
    * @internal */
   _epsilDebugRun: EpsilDebugRun | undefined;
 
+  /** The token of the asynchronous Epsil run in progress on this engine
+   * (`executeEpsilAsync()`, `applyEpsilAsync()`), or `undefined`: a new
+   * object for each run, which identifies the run and records its end
+   * (`epsil-run-fields.ts`). Like the other fields of a run, it is on the
+   * engine only while a part of the run executes.
+   * @internal */
+  _epsilRunToken: { ended: boolean } | undefined;
+
+  /** The contained runs in progress on this engine (`containWrites`), as a
+   * value that `_setContainmentState()` puts back: the seals that an
+   * asynchronous Epsil run takes off the engine while it waits
+   * (`epsil-run-fields.ts`, `contained-writes.ts`). A method of the engine
+   * so that `epsil-run-fields.ts`, which the compiled-code runtime bundles,
+   * imports no engine code.
+   * @internal */
+  _containmentState(): readonly object[];
+
+  /** Make `state`, a value of `_containmentState()`, the contained runs in
+   * progress on this engine.
+   * @internal */
+  _setContainmentState(state: readonly object[]): void;
+
   /** The source in which each statement of an Epsil program parsed for this
    * engine was written, keyed by its `sourceOffsets` array. Written by
    * `executeEpsil` and `executeEpsilAsync` after the parse, read for
@@ -1284,10 +1306,13 @@ export interface IComputeEngine {
 
   /** Resolve a symbol for the LaTeX parser in the current lexical scope.
    * @internal */
-  _resolveSymbolFromScope(
-    id: MathJsonSymbol
-  ):
-    | { type: BoxedType; subscriptEvaluate?: boolean; inferred?: boolean }
+  _resolveSymbolFromScope(id: MathJsonSymbol):
+    | {
+        type: BoxedType;
+        subscriptEvaluate?: boolean;
+        inferred?: boolean;
+        definedFunction?: boolean;
+      }
     | undefined;
 
   /** Whether a definition of `id` (a LaTeX assignment `\sin(x) \coloneq 5`, an
@@ -3007,6 +3032,22 @@ export interface IComputeEngine {
     ((symbol: MathJsonSymbol) => SymbolResolution | undefined) | undefined;
   /** The declared type of an active shadowed parameter, if any. @internal */
   _shadowedParameterType(name: string): Type | undefined;
+  /** Record, on the frame of the function literal pushed last, the names
+   * that its body assigns or binds again (`assignedNamesOf()`,
+   * `type-test-narrowing.ts`). @internal */
+  _noteAssignedNames(names: ReadonlySet<string>): void;
+  /** Record, on the frame of the `Block` pushed last, its locals that a type
+   * test can narrow (`narrowableLocals()`, `type-test-narrowing.ts`): a
+   * function that computes them, called by the first type test of a local of
+   * the block. @internal */
+  _noteNarrowableLocals(names: () => ReadonlySet<string>): void;
+  /** The type of `name` when a type test can narrow it
+   * (`typeTestNarrowings()`): the declared type of a parameter of the
+   * function literal being boxed that the body never assigns or binds again,
+   * or the type of the binding of a narrowable local of a `Block`
+   * (`_noteNarrowableLocals()`). `undefined` otherwise.
+   * @internal */
+  _narrowableType(name: string): Type | undefined;
   /** True when `def` is the binding of a parameter of a function literal
    * that is being boxed. @internal */
   _isEnclosingParameter(def: BoxedValueDefinition): boolean;

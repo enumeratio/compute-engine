@@ -196,7 +196,10 @@ operand at a parameter typed as data (`string`, `boolean`, `value`, …) with
 `incompatible-type` (decision P2, `refusesAbsentOperandAt()`,
 `boxed-operator-definition.ts`). Numeric, collection, function,
 `expression`, `symbol`, `any` and `unknown` parameters are exempt, and so
-are lazy and held operators. The discharges are `x ?? fallback`, an
+are lazy and held operators, except the expression transformers (`Expand`,
+`Factor`, `Together`, …), which refuse an operand whose static type is
+`missing` once its symbols are read (`docs/ERROR-MODEL.md`). The discharges
+are `x ?? fallback`, an
 `isMissing` guard (narrowed for the static check by
 `src/epsil/presence-narrowing.ts`), and `x?!`. The type of `x?!` is
 `presentType()` of the operand (`common/type/coalesce.ts`): the type without
@@ -204,6 +207,43 @@ are lazy and held operators. The discharges are `x ?? fallback`, an
 `presentType(Tx) | Ty` (`coalesceResultType()`): the last fallback is
 returned even when it is absent, so with `y: missing` the result is still
 possibly absent.
+
+A type test narrows a parameter (`type-test-narrowing.ts`). In the arms of
+`If(MatchesType(v, T), a, b)`, where `v` is a parameter of a function literal
+declared with a union type, each occurrence of `v` boxed in `a` has the type
+`narrow(declared, T)`, and each one in `b` the arms of the union that are not
+a subtype of `T`; `Not(MatchesType(v, T))` exchanges the arms. The binding
+and its declared type do not change. This is the simple, sound version: the
+body must assign or rebind `v` nowhere, at any depth (a nested function and
+the index of a binder count), so that the value in an arm is the value the
+test read. A union argument with no test stays an `incompatible-type` error
+at a parameter that only one arm fits.
+
+A local of a `Block` is narrowed in the same way (CE-2634), with the type of
+its binding in place of a declared type, when its value cannot change between
+the test and a read in an arm: the block declares it once and assigns or
+rebinds it nowhere, at any depth, and it is a `const`, or a `let` of a block
+that is not a program. A `let` at the top level of a program is not
+narrowed: the host can write it. Known limitation: a local function
+statement called before the `let` runs the test on the value before the
+declaration, and a function literal made in its arm and called after the
+`let` reads the new value with the type of that arm. A `let` with no declared type has a widened type (`let r = x`, with `x`
+of type `real | dictionary`, gives `dictionary | number`), so `!(r is real)`
+does not narrow it to `dictionary`: `number` is not a subtype of `real`.
+
+A type test narrows in the same way where a later expression is evaluated
+only after the test (CE-2632): the operands after it of `And` (the then arm)
+and of `Or` (the else arm), and the bodies of the cases of
+`Match(v, MatchCase(_x, MatchesType(x, T), body), …)`, where a case whose
+pattern is a single wildcard and whose guard tests `T` on the capture or on
+`v` narrows `v` in its body, and a later case reads `v` with the type of the
+else arm. A case with another pattern or guard narrows nothing. A case body
+is canonicalized when the case runs, so the narrowing is recorded on the
+canonical operands of the `Match` and applied then. An `And` or `Or` with a
+collection-shaped operand is applied element-wise and evaluates every
+operand, so its operands are not narrowed. Known limitation: a test that
+stays undecided (a parameter bound to a symbolic value) does not stop the
+operands or the cases after it, which read the value with the narrowed type.
 
 ## Collection family contracts
 

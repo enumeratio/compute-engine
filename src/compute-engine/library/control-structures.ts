@@ -69,6 +69,13 @@ import {
 } from '../effects-registry.js';
 import { checkConditions } from '../boxed-expression/rules.js';
 import {
+  matchCaseNarrowing,
+  narrowableLocals,
+  noteMatchCaseNarrowings,
+  typeTestNarrowings,
+  withNarrowing,
+} from '../boxed-expression/type-test-narrowing.js';
+import {
   declaredBinders,
   rangeElementIndexType,
 } from '../boxed-expression/binding-sites.js';
@@ -492,8 +499,12 @@ export const PROGRAM_DEFINITION: OperatorDefinition = {
         true
       );
     } finally {
-      ce._epsilBatchId = saved;
+      // After the `await`, in the context of this evaluation: when it is
+      // the evaluation of an Epsil run, its batch id is a field of the run
+      // (`AsyncEvaluation.epsilRun`), which other work on the engine does
+      // not see.
       ce.withEvaluationContext(options, () => {
+        ce._epsilBatchId = saved;
         ce._deadlineFrame = frame;
         settleImportViews(ce.context.lexicalScope);
       });
@@ -790,12 +801,26 @@ export const CONTROL_STRUCTURES_LIBRARY: SymbolDefinitions[] = [
         // The condition (op 0) is an ordinary expression, checked for a
         // provably non-boolean type (`conditionOperand`); the then/else
         // branches (ops 1+) are statement positions, so reject a bare
-        // `Break`/`Continue` symbol there.
-        const xs = ops.map((op, i) =>
-          i === 0
-            ? conditionOperand(engine, op.canonical)
-            : canonicalArm(engine, op)
-        );
+        // `Break`/`Continue` symbol there. A type test of a parameter in the
+        // condition narrows the parameter in each arm (`typeTestNarrowings`).
+        const xs: Expression[] = [];
+        let narrowings: ReturnType<typeof typeTestNarrowings> = {};
+        ops.forEach((op, i) => {
+          if (i === 0) {
+            xs.push(conditionOperand(engine, op.canonical));
+            narrowings = typeTestNarrowings(engine, xs[0]);
+          } else
+            xs.push(
+              withNarrowing(
+                i === 1
+                  ? narrowings.then
+                  : i === 2
+                    ? narrowings.else
+                    : undefined,
+                () => canonicalArm(engine, op)
+              )
+            );
+        });
         // The condition and the then branch are required. A missing one is
         // an `Error("missing")` operand in its place, as `checkArity()` does
         // for other operators: the expression is invalid, and its evaluate
@@ -1553,8 +1578,13 @@ export const CONTROL_STRUCTURES_LIBRARY: SymbolDefinitions[] = [
               return ce.error(['assignment-to-undeclared-variable', name]);
           }
         }
+        // The narrowing of each case body by the type tests of the cases
+        // (`noteMatchCaseNarrowings()`), while the parameters and locals of
+        // the enclosing body are known.
+        noteMatchCaseNarrowings(ce, ops2);
         // Case bodies remain raw for pattern matching. Check their writes
-        // against fixed local contracts in the capture scope.
+        // against fixed local contracts in the capture scope, with the
+        // narrowing of the case.
         {
           for (const cc of getMatchPlan(ce, ops2).segments.flatMap(
             (seg) => seg.cases
@@ -1565,7 +1595,12 @@ export const CONTROL_STRUCTURES_LIBRARY: SymbolDefinitions[] = [
               // of the `Match`, as in a branch of an `If`
               // (`assignment-type-mismatch`).
               const mismatch = assignmentTypeMismatchIn(
-                buildCaseClosure(ce, part, cc.captureNames)
+                withNarrowing(
+                  part === cc.body
+                    ? matchCaseNarrowing(ce, ops2, cc.operandIndex)
+                    : undefined,
+                  () => buildCaseClosure(ce, part, cc.captureNames)
+                )
               );
               if (mismatch !== undefined) return mismatch;
             }
@@ -5673,9 +5708,7 @@ function canonicalSequence(
       const declared =
         declaration === undefined ? undefined : typedStatement(declaration);
       hoisted.value._requiresInitialization =
-        isFunction(declared, 'Declare') &&
-        !declareHasValue(declared.ops) &&
-        !functions.has(name);
+        isFunction(declared, 'Declare') && !functions.has(name);
       markDeclaredLocal(hoisted.value);
       if (singleFunctionLocals.has(name) && !declaredConstants.has(name))
         markSingleFunctionLocal(hoisted.value);
@@ -5747,10 +5780,14 @@ function canonicalSequence(
 
   // The scope that encloses the block: the boundary of the shadow of its
   // names (`_shadowedParameterBoundary()`).
-  ce._pushShadowedParameters(
-    [...(program ? hoistedNames : accepted)].filter(
-      (name) => !UNBINDABLE_NAMES.has(name)
-    )
+  const shadowedNames = [...(program ? hoistedNames : accepted)].filter(
+    (name) => !UNBINDABLE_NAMES.has(name)
+  );
+  ce._pushShadowedParameters(shadowedNames);
+  // The locals whose value a type test proves in the arms of the test
+  // (`type-test-narrowing.ts`).
+  ce._noteNarrowableLocals(() =>
+    narrowableLocals(ops, shadowedNames, declaredConstants, program)
   );
   if (program && scope !== undefined)
     for (const name of hoistedNames) {

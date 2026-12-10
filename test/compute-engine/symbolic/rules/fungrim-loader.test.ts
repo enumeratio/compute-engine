@@ -1041,11 +1041,12 @@ describe('Phase 2 — solve templates (loadIdentities { solve: true })', () => {
     expect(r.some((v) => Math.abs(v - Math.atan(2)) < 1e-9)).toBe(true);
   });
 
-  it('these equations are NOT solvable without { solve: true }', () => {
-    // LambertW is the genuinely fungrim-only solve capability. (arctan/tan/
-    // exp/ln solve templates are now built into base CE, so their fungrim
-    // `:solve` rules are redundant — `\arctan(x) = 0.5` solves either way.)
-    expect(solved('x e^x = 3', { solve: false })).toEqual([]);
+  it('the Lambert form solves without { solve: true }', () => {
+    // LambertW, like arctan/tan/exp/ln, is built into base CE (#684), so the
+    // fungrim `:solve` rule for `x e^x = c` is redundant.
+    const r = solved('x e^x = 3', { solve: false });
+    expect(r.length).toBe(1);
+    expect(r[0] * Math.exp(r[0])).toBeCloseTo(3, 9);
   });
 
   it('a returned root is never wrong (validateRoots is the safety net)', () => {

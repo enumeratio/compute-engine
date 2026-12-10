@@ -1439,26 +1439,57 @@ export function listLowering(cx: Lowering) {
     return out;
   };
 
+  /** The `List` literals that `rowsArgument()` lowers at a parameter of
+   *  the lane `rows`. */
+  const rowsArguments = new Set<Expression>();
+
   /** The `List` literal `e` of the values `elements` when it is a list of
    *  lists of run-time length: every element a flat list (not a point), one
-   *  of them of a length that is not a constant. `undefined` otherwise: a
-   *  literal of rows of constant lengths keeps its list of rank 2 or its
-   *  record of lists. */
+   *  of them of a length that is not a constant, or, at a parameter of the
+   *  lane `rows` (`rowsArgument()`), two of them of different lengths.
+   *  `undefined` otherwise: a literal of rows of one constant length keeps
+   *  its list of rank 2, and elsewhere a literal of rows of constant
+   *  lengths keeps its record of lists. */
   const rowsLiteral = (e: Fn, elements: V[]): V | undefined => {
     if (
       elements.length === 0 ||
       !elements.every((v) => type(v).shape.length === 1 && !cx.tuples.has(v))
     )
       return undefined;
-    if (
-      elements.every((v) => {
-        const n = type(v).shape[0];
-        return typeof n === 'number' || cx.constant(n.v) !== undefined;
-      })
-    )
-      return undefined;
+    const lengths = elements.map((v) => {
+      const n = type(v).shape[0];
+      return typeof n === 'number' ? n : cx.constant(n.v);
+    });
+    if (lengths.every((n) => n !== undefined)) {
+      if (!rowsArguments.has(e) || lengths.every((n) => n === lengths[0]))
+        return undefined;
+    }
     return rowsList(e, elements);
   };
+
+  /** The argument `op` at a parameter of the lane `rows` whose rows are
+   *  of the lane `element` (`list<list<integer>>`, not a matrix type):
+   *  `List()` is the list of no row of that lane (#638, CE-2571), and a
+   *  `List` literal of flat lists is a value of the lane `rows` whatever
+   *  the lengths of its rows (CE-2610); a literal of rows of one constant
+   *  length stays a list of rank 2, which the caller binds as its rows
+   *  (`matrixRows()`). Another argument is its value, read whole
+   *  (`Lowering.wholeRows()`). */
+  const rowsArgument = (op: Expression, element: 'integer' | 'real'): V => {
+    if (!isFunction(op, 'List') || !cx.isLibrary(op)) return cx.wholeRows(op);
+    if (op.nops === 0) return rowsList(op, [], element);
+    rowsArguments.add(op);
+    try {
+      return cx.wholeRows(op);
+    } finally {
+      rowsArguments.delete(op);
+    }
+  };
+
+  /** Whether `e` is the literal that `rowsArgument()` lowers: its value
+   *  depends on its parameter, so `value()` does not share it with an
+   *  equal node. */
+  const isRowsArgument = (e: Expression): boolean => rowsArguments.has(e);
 
   /** The value `v` as a value of the lane `rows`: itself, or the rows of a
    *  list of rank 2 of reals or integers (a build of its rows); `undefined`
@@ -4403,10 +4434,107 @@ export function listLowering(cx: Lowering) {
     join,
     rowsLiteral,
     rowsList,
+    rowsArgument,
+    isRowsArgument,
     asRows,
     matrixRows,
     joinLists,
     isIterate,
     iterateTo,
   };
+}
+
+/** `IntegerDigits(n)`, `IntegerDigits(n, base)`, `Divisors(n)` and
+ *  `PrimeFactors(n)` of reals (CE-233): the regions `int.digits` (the base
+ *  10 when it is absent), `int.divisors` and `int.primefactors`, whose list
+ *  result has its count as its length. The helper throws for an operand
+ *  that is not an integer, an error of the interpreter. Another lane, and
+ *  the length operand of `IntegerDigits`, decline. */
+export function integerList(e: Fn, cx: Lowering): V {
+  const n = e.operator === 'IntegerDigits' ? 2 : 1;
+  if (e.nops < 1 || e.nops > n)
+    decline(e, `\`${e.operator}\` of ${e.nops} operands`);
+  const args = e.ops.map((x) => cx.scalar(x));
+  if (args.some((v) => !isSubLane(cx.type(v).lane, 'real')))
+    decline(e, `\`${e.operator}\` of an operand that is not a real`);
+  if (e.operator === 'IntegerDigits' && args.length === 1)
+    args.push(cx.b.constant(10, 'integer'));
+  const op =
+    e.operator === 'IntegerDigits'
+      ? 'int.digits'
+      : e.operator === 'Divisors'
+        ? 'int.divisors'
+        : 'int.primefactors';
+  return cx.region(op, args, [], () => [], e)[1];
+}
+
+/** `FromDigits(l)` and `FromDigits(l, base)` of a list of reals and a real
+ *  base, 10 when it is absent (CE-233): the operation `fromdigits`. Another
+ *  operand declines. */
+export function fromDigits(e: Fn, cx: Lowering): V {
+  if (e.nops < 1 || e.nops > 2)
+    decline(e, `\`FromDigits\` of ${e.nops} operands`);
+  const l = cx.value(e.ops[0])!;
+  const base =
+    e.nops === 2 ? cx.scalar(e.ops[1]) : cx.b.constant(10, 'integer');
+  const t = cx.type(l);
+  if (
+    cx.tuples.has(l) ||
+    t.shape.length !== 1 ||
+    !isSubLane(t.lane, 'real') ||
+    !isSubLane(cx.type(base).lane, 'real')
+  )
+    decline(e, '`FromDigits` of other than a list of reals and a real base');
+  return cx.apply(e, rowOfOp(cx.rows, 'fromdigits')!.row, [l, base]);
+}
+
+/** The literal operands of the operators of CE-233 whose value out of a
+ *  domain is an error value or an unevaluated call of the interpreter: an
+ *  integer of at least `min` (and at most `max`), or a non-zero integer
+ *  (`min` undefined). */
+// prettier-ignore
+const INTEGER_DOMAINS: Readonly<Record<string, [index: number, min?: number, max?: number][]>> = {
+  IntegerDigits: [[0, -Infinity], [1, 2]],
+  DigitSum: [[0, -Infinity], [1, 2]],
+  IntegerString: [[0, -Infinity], [1, 2, 36]],
+  NumberFrom: [[1, 2, 36]],
+  Divisors: [[0]],
+  PrimeFactors: [[0]],
+  Sigma0: [[0, 1]],
+  // A rational base or exponent has a value (`PowerMod(1/2, 2, 7)` is 2).
+  PowerMod: [[2, 1]],
+};
+
+/** Decline `e`, a call of an operator of `INTEGER_DOMAINS`, when a literal
+ *  operand is out of its domain, or when every operand is a literal and
+ *  the interpreter's value is an error or the call unevaluated
+ *  (`PowerMod(2, -1, 4)`, `NumberFrom("abc")`): a known-bad call does not
+ *  compile, as for the text operators (`checkTextDomains()`). */
+export function checkIntegerDomains(e: Fn): void {
+  const domains = INTEGER_DOMAINS[e.operator];
+  if (domains === undefined) return;
+  const out = () =>
+    decline(e, `\`${e.operator}\` of an operand out of its domain`);
+  for (const [i, min, max = Infinity] of domains) {
+    const x = e.ops[i];
+    if (x === undefined || !isNumber(x)) continue;
+    const v = x.im === 0 ? x.re : NaN;
+    if (
+      !Number.isInteger(v) ||
+      (min === undefined ? v === 0 : v < min || v > max)
+    )
+      out();
+  }
+  if (e.ops.every((x) => isNumber(x) || isString(x))) {
+    let v: Expression | undefined;
+    try {
+      v = e.evaluate();
+    } catch (error) {
+      // As `closedValue()` of `lower.ts`: a cancellation propagates, and
+      // another throw is a call with no value.
+      if (error instanceof Error && error.name === 'CancellationError')
+        throw error;
+    }
+    if (v === undefined || !v.isValid || v.operator === e.operator) out();
+  }
 }

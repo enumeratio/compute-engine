@@ -376,6 +376,11 @@ import type { CompilationResult } from './compilation/types.js';
 import { BUILT_IN_TARGETS } from './compilation/targets.js';
 import { compile as _compile } from './compilation/compile-expression.js';
 import { fu as _fu } from './symbolic/fu.js';
+import {
+  containmentState,
+  setContainmentState,
+  type ContainmentState,
+} from './contained-writes.js';
 
 /** True if `x`, a part of a complex value given as a double or a big
  * decimal, is zero. `undefined` (a part that is not given) is zero. */
@@ -755,6 +760,20 @@ export class ComputeEngine implements IComputeEngine {
 
   /** See `IComputeEngine._epsilDebugRun`. @internal */
   _epsilDebugRun: EpsilDebugRun | undefined = undefined;
+
+  /** See `IComputeEngine._epsilRunToken`. @internal */
+  _epsilRunToken: { ended: boolean } | undefined = undefined;
+
+  /** See `IComputeEngine._containmentState()`. @internal */
+  _containmentState(): readonly object[] {
+    return containmentState(this);
+  }
+
+  /** See `IComputeEngine._setContainmentState()`. @internal */
+  _setContainmentState(state: readonly object[]): void {
+    // A value of `_containmentState()`.
+    setContainmentState(this, state as ContainmentState);
+  }
 
   /** See `IComputeEngine._epsilStatementSources`. @internal */
   readonly _epsilStatementSources: StatementSources = new WeakMap();
@@ -3668,6 +3687,14 @@ export class ComputeEngine implements IComputeEngine {
      * signature: the types that signature gives its bare parameters
      * (`declaredParamTypes` of `canonicalFunctionLiteralArguments()`). */
     declaredTypes: ReadonlyMap<string, Type> | undefined;
+    /** For a function literal: the names that its body assigns or binds
+     * again (`_noteAssignedNames()`). `undefined` when they were not
+     * collected: then no parameter is narrowed by a type test. */
+    assignedNames?: ReadonlySet<string>;
+    /** For a `Block`: its locals that a type test can narrow
+     * (`_noteNarrowableLocals()`), computed by the first type test that
+     * reads them. */
+    narrowableLocals?: ReadonlySet<string> | (() => ReadonlySet<string>);
   }[] = [];
 
   /** @internal */
@@ -3785,6 +3812,42 @@ export class ComputeEngine implements IComputeEngine {
   /** The declared type of an active shadowed parameter, if any. @internal */
   _shadowedParameterType(name: string): Type | undefined {
     return this._shadowFrame(name)?.types?.get(name);
+  }
+
+  /** See `IComputeEngine._noteAssignedNames`. @internal */
+  _noteAssignedNames(names: ReadonlySet<string>): void {
+    const frame = this._shadowedParameterStack.at(-1);
+    if (frame?.functionLiteral === true) frame.assignedNames = names;
+  }
+
+  /** See `IComputeEngine._noteNarrowableLocals`. @internal */
+  _noteNarrowableLocals(names: () => ReadonlySet<string>): void {
+    const frame = this._shadowedParameterStack.at(-1);
+    if (frame !== undefined && !frame.functionLiteral)
+      frame.narrowableLocals = names;
+  }
+
+  /** See `IComputeEngine._narrowableType`. @internal */
+  _narrowableType(name: string): Type | undefined {
+    const frame = this._shadowFrame(name);
+    if (frame === undefined) return undefined;
+    // A local of a block: the type of its binding, while the test is read.
+    if (!frame.functionLiteral) {
+      if (typeof frame.narrowableLocals === 'function')
+        frame.narrowableLocals = frame.narrowableLocals();
+      if (frame.narrowableLocals?.has(name) !== true) return undefined;
+      const def = frame.defs.get(name);
+      return def !== undefined && isValueDef(def)
+        ? def.value.type.type
+        : undefined;
+    }
+    if (
+      frame.liftedBody ||
+      frame.assignedNames === undefined ||
+      frame.assignedNames.has(name)
+    )
+      return undefined;
+    return frame.types?.get(name);
   }
 
   /** See `IComputeEngine._isEnclosingParameter`. The binding is found by
@@ -4984,21 +5047,32 @@ export class ComputeEngine implements IComputeEngine {
    * an `unknown` type still resolves.
    */
   /** @internal */
-  _resolveSymbolFromScope(
-    id: MathJsonSymbol
-  ):
-    | { type: BoxedType; subscriptEvaluate?: boolean; inferred?: boolean }
+  _resolveSymbolFromScope(id: MathJsonSymbol):
+    | {
+        type: BoxedType;
+        subscriptEvaluate?: boolean;
+        inferred?: boolean;
+        definedFunction?: boolean;
+      }
     | undefined {
     return this._scopeResolution(this.lookupDefinition(id));
   }
 
-  private _scopeResolution(
-    def: BoxedDefinition | undefined
-  ):
-    | { type: BoxedType; subscriptEvaluate?: boolean; inferred?: boolean }
+  private _scopeResolution(def: BoxedDefinition | undefined):
+    | {
+        type: BoxedType;
+        subscriptEvaluate?: boolean;
+        inferred?: boolean;
+        definedFunction?: boolean;
+      }
     | undefined {
     if (!def) return undefined;
-    if (isOperatorDef(def)) return { type: def.operator.signature };
+    // A function with a definition: a subscript on it is an argument
+    // (`f_3` is `f(3)`, `absorbSymbolSubscripts()`). A function literal held
+    // by a value definition counts too, as in `subscriptBaseKind()`
+    // (`library/core.ts`).
+    if (isOperatorDef(def))
+      return { type: def.operator.signature, definedFunction: true };
     // A macro is not a function for the parser (`macro.ts`): its body has a
     // type only where it is boxed, and the answer `any`, which is neither
     // `unknown` nor a function, makes `A(x+1)` a product.
@@ -5008,6 +5082,9 @@ export class ComputeEngine implements IComputeEngine {
         type: def.value.type,
         subscriptEvaluate: !!def.value.subscriptEvaluate,
         inferred: isInferredDefinition(def),
+        ...(def.value.value?.operator === 'Function'
+          ? { definedFunction: true }
+          : {}),
       };
     // A definition of neither kind is still a declaration.
     return { type: BoxedType.unknown };
@@ -5531,7 +5608,12 @@ export class ComputeEngine implements IComputeEngine {
    * ones.
    * - `tautology` if the new assumption is redundant with previous ones.
    * - `ok` if the assumption was successfully added to the assumption set.
+   * - `not-a-predicate` if the assumption has a shape that cannot be
+   * represented (`Not`, a quantifier).
    *
+   * A disjunction (`Or`) is stored whole: `verify()` proves a query from it
+   * when each of its disjuncts is a disjunct of the query or is false under
+   * the other assumptions. It gives no bound, sign or type to its symbols.
    *
    */
   assume(predicate: Expression | string): AssumeResult {

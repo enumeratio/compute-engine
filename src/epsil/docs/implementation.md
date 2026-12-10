@@ -463,12 +463,16 @@ ce.withTimeLimit({ ms: 2000, label: "epsil-cell" }, () => {
 const result = await pending;
 ```
 
-The program runs in the current scope of `ce`, as with `executeEpsil`. Until
-the promise settles, run no other evaluation, declaration or program on the
-same engine: that work would run in the scope of the program and would be
-taken as part of it (a declaration counted as a statement of the program, an
-error reported in its diagnostics). Use another engine for work that must
-run at the same time.
+The program runs in the current scope of `ce`, as with `executeEpsil`. While
+the run waits (for the evaluation of a statement, or for a debugger during a
+pause), other work can run on the same engine: an evaluation, a declaration,
+another program. That work is not part of the run: a declaration that it
+makes is not a statement of the program, an error that it gives is not in
+the diagnostics of the run, its statements do not call the run's debug
+hooks, and the seals of `containWrites` do not apply to it. It shares two
+things with the run: the scope, so it sees a name as soon as the program
+defines it, and the `allocationLimit` of the run, which also counts the
+collections that work makes when it has no allocation limit of its own.
 
 ### Debugging
 
@@ -480,7 +484,10 @@ body (`for`, `while` and `parallel for`), of a branch of `if` or of a `do`
 block. The interpreter runs the passes of a `parallel for` in order, on the
 calling thread, debugger or not. When a hook returns a promise,
 the run waits until the promise settles. This is how a debugger pauses, in a
-browser as well as in Node, with no worker and no shared memory.
+browser as well as in Node, with no worker and no shared memory. Work that a
+hook starts before its first `await` is part of the run; after that `await`,
+the hook runs outside the run, and `at.inScope(fn)` puts the run back in place
+for `fn`.
 
 `at.range` is the `[start, end]` offsets of the statement in the source in
 which it was written, `at.sourceContent` is the text of that source (so
@@ -727,23 +734,49 @@ does not match: `fte` does not give `filter`, and `ivs` does not give
 const source = "let b = isM";
 const result = epsilCompletions(ce, source, source.length);
 result.items.map((i) => i.label);
-// ➔ ["isMatch", "isMissing", "isSquareMatrix"]
+// ➔ ["isMissing", "isMatch", "isSquareMatrix"]
 result.items[0].matchRanges; // ➔ undefined: a prefix match
 result.items[2].matchRanges; // ➔ [[0, 2], [8, 9]]: "is" and "M"
 ```
 
-`isMatch` and `isMissing` start with `isM`, `isSquareMatrix` matches its
+`isMissing` and `isMatch` start with `isM`, `isSquareMatrix` matches its
 humps; `isCompatibleUnit` does not match, as its `m` starts no hump. A hump
 item has `matchRanges`, the characters of its label that the word matched
 (offsets into the label, end excluded, adjacent characters in one range),
 so that an editor can show them in bold; a prefix item has none, as its
 first `range[1] - range[0]` characters matched. Of the ways a word matches
 the humps, the one with the fewest ranges is chosen (`imat` on
-`identityMatrixAt` gives `i` and `Mat`). Within each of the two, the items
-come sorted by `rank`:
+`identityMatrixAt` gives `i` and `Mat`).
+
+For a word of three characters or more, the standard-library names found by
+what they do follow: first those with a keyword of their definition that
+starts with the word (`antid` gives `integrate`, `average` gives `mean`),
+then those with a word of the first paragraph of their description that
+does (`adjoint` gives `adjugateMatrix` and `conjugateTranspose`, `rref`
+gives `rowReduce`). A word of the descriptions that is in more than 20 of
+them (`return`, `matrix`) is not searched, and a typed word that starts
+such a word (`ret`, `the`) searches the keywords only. Such an item has
+`matchedTerm`, the keyword or the word of the description that the typed
+word starts, and no `matchRanges`; an editor that filters the items by
+their label itself filters this item by `matchedTerm` instead.
+
+```ts
+const source = "let m = adjoint";
+epsilCompletions(ce, source, source.length).items.map((i) => [
+  i.label,
+  i.matchedTerm,
+]);
+// ➔ [["adjugateMatrix", "adjoint"], ["conjugateTranspose", "adjoint"]]
+```
+
+Within each group, the items come sorted by `rank`:
 1 for the likely values, 2 and 3 for the names of the source and of the
 library whose type matches the expected type, 4 and 5 for the other names,
-6 for the keywords. A condition of `if` or `while`, or the collection of a
+6 for the keywords. In one rank, the standard-library names that the Epsil
+code of Tycho's notebooks writes most come first (`print`, `map`, `length`,
+`pi`, `cos`), then the others, by label; the counts are in
+`src/epsil/library-name-counts.ts`, made by
+`scripts/build-library-name-counts.ts`. A condition of `if` or `while`, or the collection of a
 `for … in`, that ends its line before its block is typed (`if ▮`,
 `} else if ▮`, `for i in ▮`) is parsed with an empty block after it, and has
 its expected type. Another statement that does not parse yet
@@ -945,6 +978,60 @@ epsilCompletions(ce, value, value.length).items.slice(0, 2).map((i) => i.label);
 
 A member call and a call after `|>` give no key items.
 
+In a `$…$` LaTeX island, after a backslash and letters, the items are the
+LaTeX commands that the parser of the engine reads (its dictionary and the
+commands that the parser reads itself, such as `\begin` and `\right`), of
+kind `"latex-command"`, with the names of the operators or symbols that each
+one stands for as `detail`. They match by prefix, and the range starts at
+the backslash. Elsewhere in an island there are no items.
+
+```ts
+const source = "let a = $\\fr";
+const result = epsilCompletions(ce, source, source.length);
+result.range; // ➔ [9, 12]
+result.items[0]; // ➔ { label: "\\frac", kind: "latex-command", rank: 0, detail: "Divide" }
+```
+
+### Inlay hints
+
+`epsilInlayHints(ce, source)` gives the types of the `let` and `const`
+declarations that write none, for an editor that shows them in the text. A
+hint has the declared `name`, its `type`, the `offset` after the name, where
+a type annotation goes, and the `end` of the statement, for an editor that
+shows the type at the end of the line. A type is widened for a `let` as
+the engine widens the value of a variable, so that the hint written as an
+annotation admits what the program may assign.
+
+A top-level declaration has the type that the static check of
+`checkEpsil()` infers from its value, as in `epsilHover()`: with
+`const t = 54`, `let q = t + 1` is `number`, `const c = t + 1` is
+`integer`, `let w = sin([1, 2])` is `list<number>`, and `let z = f(2)` has
+the type of the call of the function `f` of the source. A `const` has the
+tier of its value (`integer`, not `integer<55..55>`).
+
+A declaration in a function body or a block, and a top-level declaration
+that the check gives no type, has the type that completion gives the name:
+the type of a literal value (`let a = 5` is `number`, `const a = 5` is
+`integer`); the type of a value made by the constructor of a nominal type of
+the source; and the declared result type of a function that the engine
+defines (`let r = sin(1)` is `number`, `const m = length(xs)` is
+`infinity | integer`). There, a call of a function that maps over a list,
+with a list argument, has no hint, nor does a value of another form
+(`let z = f(2)` with `f` a function of the source).
+
+A declaration that writes a type has no hint, nor does a type that says
+nothing (`any`, `unknown`, `expression`, `value`, `error`). The options are
+those of `epsilCompletions()`.
+
+```ts
+const source = 'const another = 5\nlet s = "ab"\nlet k: real = 1';
+epsilInlayHints(ce, source).map((h) => [h.name, h.type, h.offset, h.end]);
+// ➔ [["another", "integer", 13, 17], ["s", "string", 23, 30]]
+```
+
+The VS Code extension shows these hints after the name, and a double-click
+on a hint writes it as the annotation.
+
 ### Signature help
 
 `epsilSignatureHelp(ce, source, offset)` gives the signatures of the call
@@ -1082,6 +1169,9 @@ epsilHover(ce, source, source.indexOf("f(1)"));
 // ➔ { range: [71, 72], name: "f", kind: "function",
 //     detail: "(real) -> real", description: ["Twice the sine."] }
 
+epsilHover(ce, source, source.indexOf("y ="));
+// ➔ { range: [67, 68], name: "y", kind: "variable", detail: "number" }
+
 epsilHover(ce, source, source.indexOf("sin(x)"));
 // ➔ { range: [54, 57], name: "sin", kind: "library-function",
 //     detail: "(complex | quantity) -> number",
@@ -1104,7 +1194,12 @@ shadows a library name: the `kind` is `function`, `variable` or `type`, the
 `detail` is the detail of its completion item (a signature, a declared type,
 the body of a `type`), and the `description` is the doc comment of a
 `function`, one element per paragraph, its tag lines left out, with its
-`@example` tags as `examples`. The variable of a library call (the `k` of `sum(k^2, k, 1, 3)`)
+`@example` tags as `examples`. A variable of a top-level `let` or `const`
+that writes no type has the type that the static check of `checkEpsil()`
+infers from its value: `let q = t + 1` is a `number`, widened as the engine
+widens a variable, and `const q = t + 1` is an `integer`. A variable declared
+in a function body or a block has no `detail` unless its declaration writes
+a type or a literal value. The variable of a library call (the `k` of `sum(k^2, k, 1, 3)`)
 is a `variable` of that call. Any other name is the definition of the engine
 under the written name (a name that an earlier program declared), a function
 member of a `protocol` of the source, a variant of a sum type, or the

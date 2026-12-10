@@ -2,6 +2,26 @@
 
 ### New Features
 
+- **Epsil editor: a library name found by what it does, common names
+  first, inferred types and LaTeX commands** (CE-1664).
+  `epsilCompletions()` finds a standard-library name by a keyword of its
+  definition or a word of its description, after the name matches:
+  `adjoint` gives `adjugateMatrix` and `conjugateTranspose`, `rref` gives
+  `rowReduce`, `antid` gives `integrate`. Such an item has the new field
+  `matchedTerm`, the word it matched, by which an editor that filters the
+  items itself keeps it (the VS Code extension sets it as `filterText`).
+  In one rank, the library names that Tycho's notebooks use most come
+  first: `let a = s` lists `sin`, `sqrt` and `sum` before `sec`, which came
+  first by label before. In a `$…$` LaTeX island, `$\fr` gives the LaTeX
+  commands that the engine's parser reads (`\frac`), as items of the new
+  kind `"latex-command"`; a host that maps each kind must add it. The new
+  function `epsilInlayHints(ce, source)` gives the types of the `let` and
+  `const` declarations that write none (`const another = 5` is `integer`),
+  and the VS Code extension shows them as inlay hints. A value made by a
+  call of a library function written with its Epsil spelling
+  (`let r = sqrt(2)`) now has the result type of the function, as one
+  written with its MathJSON name had.
+
 - **New collection handlers `asyncIterator`, `atAsync` and
   `containsAsync`**: a collection operator that the host declares with
   `ce.declare()` can give its elements asynchronously, and `evaluateAsync()`
@@ -48,6 +68,113 @@
   exact `LambertW` roots, a float gives floats, and `evaluate()` and `.N()`
   give the same roots.
 
+- **The limit of a product with a factor `Gamma(σ + i·y)`** (CE-148, #396).
+  `Limit` at `±∞` of such a product is `0` when `σ` is a real constant, `y`
+  goes to `±∞`, and the other factors grow more slowly than `e^(π|y|/2)`:
+  `|Γ(σ + i·y)|` is about `√(2π)·|y|^(σ−1/2)·e^(−π|y|/2)` (DLMF 5.11.9).
+  `Limit(t ↦ t·Gamma(2 + i·t), ∞)` was unevaluated and is now `0`. A limit
+  that this bound does not decide stays unevaluated.
+
+- **Contour integrals of `h(z)/(a·zⁿ + b)` on a circle** (CE-153, #410).
+  `ce.contourIntegrate()` integrates such an integrand, with `h` a
+  polynomial, on a circle that encloses all the roots of the denominator or
+  none of them. The sum of the residues comes from the coefficients of `h`,
+  so no root is computed for the value. `z/(z⁷ − 1)` on `|z| = 2` gave
+  `unsupported` after about 4 s and is now `0`; `z⁴/(z⁵ + 3)` is `2πi`; and
+  `1/(z³ − 2)` is `0`, where it was a sum of radicals equal to `0`. The poles
+  are listed in the form `|c|^(1/n)·e^(iθ)`. A circle through the roots, or
+  one that may separate them, uses the general method as before.
+
+- **Definite integrals of `Abs(u)` and `Sign(u)` with a symbolic bound or
+  parameter** (CE-158, #352). With `u` linear in the variable, the integral
+  has a value when the bounds do not tell where `u` changes sign:
+  `\int_2^a |x|\cos x\,dx` is
+  `\sin(a)|a| + \cos(a)\operatorname{sgn}(a) - \operatorname{sgn}(a) + 1 - 2\sin 2 - \cos 2`,
+  the value for every real `a`, and `\int_0^1 |x-c|\cos x\,dx` has a value
+  for every real `c`. With `ce.assume(a > 0)` the first is
+  `a\sin a + \cos a - 2\sin 2 - \cos 2`. These integrals stayed unevaluated.
+
+- **Integrals to infinity of a product of sines and cosines with several
+  frequencies** (CE-186, #405). The integrand is written as a sum of terms of
+  one frequency, each integrated on its own. `∫₀^∞ sin t·cos(√2·t)/t dt` was
+  `NaN` and is now `0 ± 2.4e-12`; `∫₀^∞ sin t·cos(√3·t)/√t dt` is
+  `-0.3532908070104 ± 2.8e-12`. From a lower bound far from 0,
+  `∫_{1000}^∞ sin t·cos 3t/t dt`, `∫_{100}^∞ sin t·(2 + cos t)/t dt` and
+  `∫_{1000}^∞ (sin t + sin 2t)/t dt` were `NaN` and have a value. An integral
+  that no method finds stays `NaN`; it is never estimated by sampling.
+  Compiled code still gives `NaN` for these integrals (CE-2670).
+
+- **Epsil hover and inlay hints: the type of a variable computed from other
+  values** (CE-2656). `epsilHover()` gave the type of a `let` or `const`
+  with no type annotation only when its value was a literal (`let q = 5` is
+  a `number`). A top-level declaration with any other value now has the type
+  that the static check infers: with `const t = 54`, `let q = t + 1` is a
+  `number` and `const r = t + 1` an `integer`, at the declaration and at
+  each use. A variable declared in a function body still has no type unless
+  its declaration writes one or a literal value. `epsilInlayHints()` gives
+  the same type for a top-level declaration, so more declarations have a
+  hint (`let q = t + 1`, `let z = f(2)` with `f` a function of the source,
+  `let w = sin([1, 2])` as `list<number>`), and a `const` whose value is a
+  call has the type of the call, not the declared result type of the
+  function (`const m = length([1, 2])` is `integer`, not
+  `infinity | integer`).
+
+- **`ce.assume()` accepts a disjunction, and `ce.verify()` reads it**
+  (CE-131). `ce.assume(["Or", ["NotEqual", "x", 0], ["NotEqual", "y", 0]])`
+  returned `"not-a-predicate"`; it now returns `"ok"`, and
+  `ce.verify(...)` of the same disjunction, or of one with more
+  disjuncts, gives `true`. A disjunct that the other assumptions make false
+  is left out: after `ce.assume("a > 0")` and
+  `ce.assume("a < 0 \\lor b > 0")`, `ce.verify("b > 0")` gives `true`. A
+  disjunction gives no bound, sign or type to its symbols. 80 more guards of
+  the Fungrim identities are now proven from their assumptions.
+
+- **More integer and string operators compile to JavaScript.**
+  `IntegerDigits`, `FromDigits`, `DigitSum`, `Divisors`, `PrimeFactors`,
+  `Sigma0`, `IsOdd`, `IsEven`, `PowerMod`, `IntegerString`, `NumberFrom`,
+  `StringSplit` and `UnicodeScalars` compiled only through the interpreter
+  fallback, and now compile:
+  `compile(ce.parse("\\operatorname{IntegerDigits}(n)"))` gives
+  `[1, 2, 3, 4]` at `n = 1234`, and `StringSplit(s, ",")` gives
+  `["a", "b", "", "c"]` at `s = "a,b,,c"`. An operand that is not a safe
+  integer (beyond ±2^53) throws a `RangeError`, as for `Totient`; a literal
+  operand out of the domain (`Divisors(0)`, `IntegerString(5, 37)`,
+  `NumberFrom("abc")`) declines. `NumberFrom` gives the double of the
+  numeral, where the interpreter keeps an exact integer or decimal. GLSL,
+  `interval-js` and the `bigint` mode decline these operators.
+
+- **Other work can run on an engine while `executeEpsilAsync()` waits**
+  (CE-314.1). A run waits for the evaluation of its statements, and for its
+  debugger during a pause. The state of the run (its batch, the hooks that
+  report its statements, its debug hooks, its import resolver, the seals of
+  `containWrites`) stayed on the engine during the wait, so the
+  documentation said to run nothing else until the promise settled: a
+  program run during a pause called the debug hooks of the paused run, and a
+  write made by other work during the wait of a contained run was refused.
+  Now the engine holds that state only while a part of the run executes, and
+  an evaluation, a declaration or a second program that runs during the wait
+  does not see it. The same holds for `applyEpsilAsync()`. The program still
+  runs in the engine's current scope, so other work sees a name as soon as
+  the program defines it, and an `allocationLimit` of the run also counts
+  the collections made during the wait by work that has no allocation limit
+  of its own.
+
+- **`isIdenticallyEqual()`, `checkIdentity()` and `\equiv` use the domain of
+  the free variables when each one is known to be non-negative** (CE-2400).
+  After `ce.assume(ce.parse('x > 0'))`, `\sqrt{x^2}` against `x` and `|x|`
+  against `x` are `true` (`'identical'`), and, with `y > 0` too, so is
+  `\ln(xy)` against `\ln x + \ln y`. They were `undefined`, because the two
+  sides differ at a negative `x`. A type such as `real<0..>` is a domain
+  too. When the two sides differ at a sample point, they are sampled again
+  at non-negative points that are in the type of each variable and at which
+  each assumption about the variables is `True`; agreement at 20 or more of
+  these points gives a `true` of the same strength as the sampling on the
+  whole line. A domain that is not known to be non-negative (`x \ne 0`,
+  `x > -1`, `x > y`) stays `undefined`. The random points are in [0, 1000],
+  so a domain that holds few of them (`real<0..2>`, `0 < x < 1`, `x > 2000`)
+  stays `undefined` too. With `x > 0`, `\ln((x-1)^3)` against `3\ln(x-1)`
+  stays `undefined`: the two differ at `x = 1/2`.
+
 - **The arguments that a `lazy` host operator reads from an Epsil `hold`
   function are now a documented contract.** In
   `hold function plot(...args) { Draw(args) }`, a `Draw` declared
@@ -70,6 +197,111 @@
   and does not make the run slower as an `onStatement` hook does.
 
 ### Behavior Changes
+
+- **`Factor` factors a polynomial in several unknowns into irreducible
+  factors** (CE-2054). The polynomial is split into the factors common to
+  its coefficients in each unknown and into its repeated factors, and each
+  of these factors is then split into factors irreducible over the
+  rationals by a Kronecker substitution, each candidate factor checked by an
+  exact division. `Factor(x^2 y + 2 x y + x + 2)` gave the input; it now
+  gives `(x + 2)(x y + 1)`. `Factor` of the expanded form of
+  `(2x^2 + y)(x^3 + y)^2(1 + x)` now gives that product, and
+  `Factor(x^2 + 2xy + y^2 + 3x + 3y + 2)` gives `(x + y + 1)(x + y + 2)`.
+  The substitution makes a polynomial in one unknown of degree
+  `(d_1 + 1)(d_2 + 1)...(d_n + 1) - 1`, where `d_i` is the degree of the
+  factor in its i-th unknown. A factor is kept as it is when its
+  substitution has a degree over 512, when the factoring needs more than 40
+  million arithmetic steps in all, or when its substitution has a degree over 128 and,
+  once the factors t, t - 1 and t + 1 are taken out, is not square-free
+  modulo a small prime. The expanded form of
+  `(x^6 + y^6 + z^6 + xyz)(x^4y^4 - z^4 + 3)` (degree 1330) stays expanded,
+  and the expanded form of `(x^4y^3z^2 + x + y + z)(x^3 + y^4z^3 + 2)`
+  (degree 383) is factored.
+
+- **A subscripted name such as `x_1 := 5` or `m_e := 9.11 \times 10^{-31}`
+  now defines that name** (CE-2640). These assignments gave `Nothing` and
+  defined nothing, so `x_1 + 1` stayed `x_1 + 1`; `x_i := 3` threw an
+  exception (CE-2646). What `b_s := v` means now depends on the base `b` in
+  the scope of the assignment:
+  - When `b` is not a list, a function or a sequence of that scope (an
+    enclosing scope and the library do not count), `b_s` is a name: the
+    assignment gives its value, `x_1 + 1` gives `6`, `m_e := 5` leaves `m`
+    unchanged, and `N_0 := 100` defines `N_0`. When the subscript is a
+    symbol that the value uses, the assignment defines a function or a
+    sequence, as before: `f_n := 2n + 1`, `F_n := F_{n-1} + F_{n-2}`. The
+    constants `e` and `i` in the value do not count: `m_e := e^2` defines
+    `m_e`.
+  - A recurrence makes the names `F_0`, `F_1`, … of its scope its base
+    cases, so `F_0 := 0`, `F_1 := 1`, `F_n := F_{n-1} + F_{n-2}` gives
+    `F_{10} = 55`, in this order or with the recurrence first. A base case
+    assigned to a complete sequence now changes its terms.
+  - When `f` is a function of the scope that has a definition
+    (`f(x) := x^2`, not only `ce.declare('f', 'function')`), `f_3` reads
+    `f(3)` (it was the symbol `f_3`), also in `\sum_{n=1}^{3} f_n`, and
+    `f_3 := 7` is the new error `assignment-to-function-value`;
+    `f_n := 3n` still redefines `f`. A name `f_3` that is already declared
+    or assigned keeps its meaning, and `f_1(x) := 3x` still defines the
+    function `f_1`. In a binder position (a parameter, as in
+    `(a, f_0) \mapsto f_0 + a` or `g(f_0) := f_0 + 1`, a sum or integral
+    index, a set-builder or quantifier variable), `f_0` is the name `f_0`,
+    not the call `f(0)`. In the same way, a name `m_1` assigned in a block
+    wins over a list or a sequence `m` of an enclosing scope.
+  - A function literal on the right follows the same rules:
+    `l_P := (P) \mapsto P^2` defines the function `l_P`, where it was the
+    error `ambiguous-assignment`.
+  - A subscript that makes no valid name, `T_{1/2} := 3`, is the new error
+    `invalid-subscripted-name`; write a text subscript, `T_{\text{half}}`.
+  - A library function command as a subscript is its text: `v_{\max}` is
+    the name `v_max`, as `v_{\text{max}}` is (it was `v_Max`).
+
+- **An assignment to `a_{2n}` when `a` is a sequence is an error**
+  (CE-2658). With `a_0 := 0` and `a_n := a_{n-1} + 1`, the assignment
+  `a_{2n} := 5` gave `5` and defined no term. It is now the new error
+  `invalid-sequence-subscript`, for every expression of the index on the
+  left other than `n + k` or `n - k` with `k` an integer: define the
+  sequence for the index, as in `a_n := …`.
+
+- **A field read on a tuple whose elements have no names is an
+  `unknown-field` error** (CE-2638). `["Field", ["Tuple", 3, 4], "'x'"]`,
+  in Epsil `let p = (3, 4); p.x`, gave the error `incompatible-type` with
+  "expected `dictionary | object | record | tuple`, got
+  `tuple<integer, integer>`", which said that a tuple was expected and a
+  tuple was given. Now it gives `["ErrorCode", "'unknown-field'", "'x'"]`,
+  "`x` is not a field". The `unknown-field` error of a named tuple now has
+  a third operand, the names of its elements, as for an object: with
+  `type P = tuple<x: integer, y: integer>`, `P(3, 4).z` gives
+  `["ErrorCode", "'unknown-field'", "'z'", "'x, y'"]`, "`z` is not a field;
+  the fields are `x`, `y`".
+
+- **A variable of a program or a block has no value until its `let` or
+  `const` runs** (CE-1007). These inputs give a different result:
+  - a read of a variable whose declaration was refused or did not run is
+    the error `read-before-initialization`. After `let a = c^2; let c = 2`
+    (the static error `read-before-declaration`), `[a, c]` gave `a` as
+    the symbol `a`;
+  - an element of a pattern declaration that names an earlier target of
+    the same pattern reads the name around the declaration, as the
+    initializer of every declaration does: `let (t, w) = (1, t); w` gave
+    `1`, and gives the symbol `t`;
+  - a function literal that the initializer calls, and that reads the
+    declared name when no scope around the declaration has that name,
+    reads the variable, which has no value yet:
+    `do { let n = Map((v) => v + n, [1, 2]); n }` gave `[n + 1, n + 2]`,
+    and gives `read-before-initialization` for `n`. With an `n` around the
+    block, the literal reads that `n`, as before.
+
+- **`Expand`, `Factor`, `Together` and the other expression transformers
+  refuse an absent argument** (CE-70), as the other operators refuse it at
+  a `value` parameter. `Expand(At(["a", "b"], 5))` gave `At(["a", "b"], 5)`
+  and `TrigExpand(Missing)` gave `Missing`; each is now the error
+  `incompatible-type` that names the operator and the position of the
+  argument. The same applies to `ExpandAll`, `PiecewiseExpand`,
+  `Distribute`, `Cancel`, `PartialFraction`, `Apart`, `TrigToExp` and
+  `TrigReduce`, and to both expression arguments of `Factor`. An argument
+  is absent when its type is `missing` after the values of its symbols are
+  read; the argument is not evaluated for this test. An element out of
+  range of a list of numbers is not refused: its value is `NaN`, which is
+  data, and `Expand(At([1, 2], 5))` still gives `At([1, 2], 5)`.
 
 - **`\vec{AB}` is the vector from `A` to `B`, `["OverVector", "A", "B"]`**
   (CE-305). It was `["OverVector", ["Multiply", "A", "B"]]`, a vector over
@@ -213,6 +445,156 @@
   throws an `Error`; a limit of `Infinity` is accepted in each mode.
 
 ### Resolved Issues
+
+- **`GCD` and `PolynomialGCD` find more common factors of polynomials in
+  several unknowns** (CE-2054). `PolynomialGCD` of the expanded forms of
+  `(x + y)^2(x y + 1)` and `(x + y)(x y + 3)` gave `1`; it now gives
+  `x + y`. `GCD` of the expanded forms of `(2y + 1)(x + 1)` and
+  `(2y + 1)(x + 2)` stayed unevaluated; it now gives `2y + 1`.
+
+- **A recurrence with a shifted index on the left, such as
+  `x_{n+1} := 2 x_n`, defines the sequence** (CE-2658). The left side
+  `a_{n+k}` (`k` an integer) is read as `a_n`, with `n - k` for `n` in the
+  value: `a_{n+1} := a_{n-1} + 10` is `a_n := a_{n-2} + 10`, so with
+  `a_0 := 0` and `a_1 := 1`, `a_2` is `10` and `a_3` is `11` (they were
+  `11` and `21`). `x_{n+1} := 2 x_n` defined nothing and gave no error,
+  because the name `x_n` in the value was not read as a term of `x`; now
+  with `x_0 := 1`, `x_3` is `8`. `F_{n+2} := F_{n+1} + F_n` gave no
+  terms; now it defines the Fibonacci sequence. A shifted index that the
+  value does not use, `g_{n+1} := 5`, is the new error
+  `invalid-sequence-subscript`.
+
+- **In Epsil and in a `Program`, after a `let` refused for the type of its
+  value, the program reads the local, not the library constant of that
+  name** (CE-2636). With `let e: integer = "a"`, a later `e + 1` of the same
+  program read Euler's number and gave `1 + e`, and `e.point.x` after a
+  refused `let e: record{…}` reported a field read on Euler's number. Now
+  `e` is the local, which has no value: the read is the error
+  `read-before-initialization`, as for a name that is not a library
+  constant. The same applies to `i`. After the program, the refused `let`
+  binds nothing, as before: a later run reads `e` as Euler's number.
+
+- **With `diagnostics: true`, only the use of a set-builder variable in its
+  domain is reported as undeclared** (CE-1074). In `\{x \mid x \in [0, x]\}`,
+  the domain `[0, x]` reads the enclosing scope, so its `x` is free, and the
+  other two are the variable. The three `x` were reported as
+  `undeclared-symbol`; now only the last one is.
+
+- **The elements of `PlusMinus(p, q)` have the types of `p - q` and
+  `p + q`** (CE-2628). The type of `PlusMinus(3, 0.5)` was
+  `tuple<integer, real>`, the types of the operands, so
+  `At(PlusMinus(3, 0.5), 1)` had the type `integer` and `isInteger` true,
+  but its value is 2.5. Now the type is `tuple<real, real>`. The declared
+  signature of `PlusMinus` is `(value, value) -> tuple<value, value>`.
+
+- **A lazy collection that reads another lazy collection is computed again
+  after a store to an object field that the inner collection read**
+  (CE-2624). With `w` the value of
+  `Map(x ↦ x + k, Map(u ↦ Random() + u + Who(u).age, [1, 2]))`, where the
+  pure host function `Who` returns the object `p`, `Sum(w)` kept the old
+  ages after `p.age` changed, when `k` had changed after the inner
+  collection was walked. Now the sum uses the new ages.
+
+- **A dot product of an operand that holds `Nothing` gives an
+  `incompatible-type` error** (CE-1101). `Dot([1, Nothing], [1, 2])` stayed
+  unevaluated as `MatrixMultiply([1, Nothing], [1, 2])`. Now it gives the
+  error of `Add(1, Nothing)`, `incompatible-type` with the expected type
+  `number` and the actual type `nothing`, as do a point `(1, Nothing)`, a
+  matrix or a list of points with a `Nothing` cell, and `MatrixMultiply`.
+
+- **A function called before the `let` of a variable that it reads gives
+  the error `read-before-initialization`** (CE-1007). In
+  `let a = String(g()); let c = 2; function g() { c^2 }`, `a` was the
+  string `"c^2"`: the body of `g` read `c` as a symbol with no value. Now
+  the call gives `read-before-initialization` for `c`, in a program, in a
+  `do` block and in a `Block` that the host evaluates, as a read of a
+  `let` with no value already did. A `let` or a `const` with a value gives
+  its variable no value until its statement runs. A read in the statement
+  itself (`let a = c^2; let c = 2`) is still the static error
+  `read-before-declaration`. The initializer of a declaration does not give
+  this error: `do { let t = t + 1; t }` is still `t + 1`, and
+  `let fs = [(n) => n + 1, (n) => fs[1](n)]; fs[2](3)` is still `4`. A value
+  shield applies to a call: in a block that declares
+  `let y: real` and assigns `y = 3`, `HoldValues(g(y), y)` with
+  `g = x ↦ x + 0.5` gave `read-before-initialization` for `y`; it now gives
+  `y + 0.5`.
+
+- **A field read with a dot through a key that is not there has the same
+  value as the read with brackets** (CE-1104). With `d` declared
+  `dictionary<record{b: integer}>`, `d.zz.b` was `Missing` and `d["zz"]["b"]`
+  was `NaN`. Now a read with a dot on an absent value gives the absent value
+  of the field's type, as the read with brackets does: `NaN` for a numeric
+  field or a color channel (`d.zz.c.r`), a point of `NaN` coordinates for a
+  point field, and `Missing` for a field of another type. A coordinate of
+  such a point (`d.zz.p.x`) is `NaN`; it was `Missing`, and an
+  `incompatible-type` error after a read with brackets (`d["zz"]["p"].x`).
+
+- **`evaluate({ materialization: true })` lists the lazy result of a call to
+  a user function with a declared signature** (CE-2618). With `g` declared
+  `(integer) -> list<number>` and assigned `k ↦ Map([1, 2], y ↦ y + k)`,
+  `g(10)` gave the `Map` view, while the same call of an undeclared function,
+  and `evaluateAsync({ materialization: true })`, gave the list `[11, 12]`.
+  Now the call gives the list `[11, 12]` on each route.
+
+- **`simplify()` of a divergent geometric series with no limit stays as it
+  is** (CE-142). `\sum_{k=0}^{\infty} (-2)^k` simplified to `ComplexInfinity`
+  and `\sum_{k=1}^{\infty} (-1)^k` to `NaN`, although the partial sums are
+  real and oscillate. Now `simplify()` leaves such a sum unevaluated, as
+  `evaluate()` does. The same holds for a ratio `r` with `|r| ≥ 1` other than
+  a real `r ≥ 1`, such as `i` or `2i`. `\sum_{k=1}^{\infty} 2^k` is still
+  `+∞`.
+
+- **A protocol can have one conformance for lists of lists of strings and
+  another for lists of lists of integers** (CE-306). `type
+  list<list<integer>> is Sizer` after `type list<list<string>> is Sizer` was
+  refused with `protocol-conformance-overlap`, because the two types share
+  `[[]]`. Such a value holds no element other than empty lists, so it now
+  counts as the empty list does: both conformances are accepted, and a call
+  on `[[]]` is `protocol-call-ambiguous`, as a call on `[]` is.
+
+- **A type test narrows a parameter of a union type in its branches**
+  (CE-2604). With `function shape(a: real, opts: dictionary) -> real { a }`,
+  the function `function f(w: real, radius: real | dictionary) -> real { if
+  radius is dictionary { shape(w, radius) } else { w + radius } }` was refused
+  with ``expected `dictionary`, got `dictionary | real` `` and was not
+  defined. Now `radius` is a `dictionary` in the first branch and a `real` in
+  the `else` branch, so `f` is defined and `f(1, {->}) + f(1, 2)` is `4`.
+  `!(x is T)` exchanges the branches. A parameter that the body assigns, also
+  in a local function, or uses as the index of a loop is not narrowed. A
+  union argument with no test is still a static error.
+
+- **A type test narrows a `const`, and a `let` that is never assigned again**
+  (CE-2634), as it narrows a parameter. With the same `shape`,
+  `function f(w: real, x: real | dictionary) -> real { let r = x; if r is
+  dictionary { shape(w, r) } else { w } }` was refused with ``expected
+  `dictionary`, got `dictionary | number` at `r` ``; now `f(1, {->})` is `1`.
+  The same holds for `const g: real | dictionary = {->}; if g is dictionary {
+  shape(1, g) } else { 0 }` at the top level of a program. A `let` that its
+  block assigns anywhere, also in a local function, is not narrowed, and
+  neither is a `let` at the top level of a program, which the host or a later
+  statement can write.
+
+- **A type test narrows in `&&`, `||` and `match` as it does in `if`**
+  (CE-2632). With the same `shape`, `function f(w: real, radius: real |
+  dictionary) -> boolean { radius is dictionary && shape(w, radius) > 0 }`
+  was refused with ``expected `dictionary`, got `dictionary | real` `` and was
+  not defined; now `f(1, {->})` is `True`. After `||`, the operands have the
+  type of the `else` branch (`radius is real || shape(w, radius) > 0`). In a
+  `match`, the body of a case `d: dictionary => shape(w, radius)` or
+  `_ if radius is dictionary => …` reads `radius` as a `dictionary`, and a
+  later case reads it with the types left: `match radius { d: dictionary =>
+  shape(w, radius); _ => w + radius }` gave an `incompatible-type` error when
+  it ran, and now `f(1, {->})` is `1` and `f(1, 2)` is `3`.
+
+- **A white space in the script of a signed number set does not stop it**
+  (CE-2555). `\mathbb{R}_{> 0}` and `\mathbb{R}^{> 0}` gave an
+  `expected-closing-delimiter` error, and `\mathbb{R} ^{>0}` too, although
+  `\mathbb{R}_{>0}` and `\mathbb{R} _{>0}` are `PositiveNumbers`. A white
+  space before a `^`, between a `_` or a `^` and its `{`, or inside its
+  braces now does not change which LaTeX dictionary entry matches, as a
+  white space before a `_` already did: `\mathbb{R}_{> 0}` and
+  `\mathbb{R} ^ {> 0}` are `PositiveNumbers` and `\mathbb{N} ^{\geq 1}` is
+  `PositiveIntegers`, as without the spaces.
 
 - **A method that takes a function accepts a function literal with no
   parameter type and a library function** (CE-1965). With a protocol member
@@ -453,6 +835,16 @@
   elements over a `Filter`-like view, which stays unevaluated.
   `evaluate()` is unchanged.
 
+### Performance
+
+- **Reading the elements of an `Iterate` in order applies its function once
+  per element** (CE-2620). The element `k` of `Iterate(f, x0)`, read by
+  position, applied `f` `k` times, and `Take`, `Drop`, `Rest` and `Slice`
+  read their source by position: reading `Take(Iterate(x ↦ x + 1, 0), 2000)`
+  element by element took 1.3 s, and now takes about 25 ms. The read of an
+  element now starts from the element before it when the engine kept it,
+  which it does when the function is pure.
+
 ## 0.215.0 _2026-12-08_
 
 ### New Features
@@ -544,6 +936,15 @@
   `g([])`, and a `Fold` whose seed is such a parameter. The empty list is now a
   list of no row: the first gives `0`. At a parameter of a matrix type the
   interpreter gives an error, and the compilation still declines.
+
+- **A function with a parameter declared as a list of lists compiles on
+  JavaScript when it is called with a written list whose rows have different
+  lengths** (CE-2610). `Apply((d: list<list<integer>>) ↦ Length(d), [[1, 2],
+  [3]])` declined ("not a list of lists of run-time length") and ran in the
+  interpreter; so did `function g(d: list<list<integer>>) -> integer {
+  Length(d) }` called as `g([[1, 2], [3]])`. The first now gives `2`. At a
+  parameter of a matrix type the interpreter gives an error, and the
+  compilation still declines.
 
 - **A conditional that gives an empty list in one case and a list of lists in
   the other compiles on JavaScript** (CE-2569, #638). With `n: integer`,
@@ -10143,6 +10544,17 @@ not available for this run, so there is no comparison with it.
   // ➔ cell-1 k + 1
   ```
 
+- **The fixit of an unclosed Epsil string can close it at the caret** (CE-1520).
+  A `Fixit` has an optional fourth element, a caret range `[start, end]` (both
+  ends included). The fixit of `string-literal-closing-delimiter-expected` for a
+  single-line string or a LaTeX island has one: the text after the opening
+  delimiter and after the last `\(…)` hole. An editor whose caret is in that
+  range inserts the delimiter at the caret: with the caret after `Buzz` in
+  `{ "Buzz| }`, the fix gives `{ "Buzz" }`, and with the caret at the end of
+  `{ "Buzz }|` it gives `{ "Buzz }"`. Outside the range, or in a host without a
+  caret, the fixit inserts at its range as before. A multiline string has no
+  caret range.
+
 ### Improvements
 
 - **Each signature that `epsilSignatureHelp()` returns has its own
@@ -10189,6 +10601,17 @@ not available for this run, so there is no comparison with it.
   with a function (`Min(Map(f, L))`), for a result of more than 10,000 nodes,
   and where `ArgMin`, `ArgMax` or `At` has a user definition.
 
+### Behavior Changes
+
+- **Epsil completion offers only what the grammar admits there**.
+  `epsilCompletions()` reads the tokens before the offset: a name being declared
+  (`let ▮`, `for ▮`) and the place after a declared name or a type (`let a ▮`,
+  `let a: integer ▮`) get no items; `for i ▮` gets `in`, `if x { 1 } ▮` gets
+  `else`, and a complete expression on its line (`f(1) ▮`) gets `if`, `in` and
+  `is`, not the names and the statement keywords. `x is ▮` gets the types,
+  `type T is ▮` and `protocol P extends ▮` get the protocols, and a case pattern
+  of `match` gets no keyword other than `true` and `false`.
+
 ### Resolved Issues
 
 - **An expression that reads a seeded random list whose length is a variable
@@ -10226,7 +10649,7 @@ not available for this run, so there is no comparison with it.
   ce.declare('P', 'tuple<real, real>');
   ce.declare('Q', 'tuple<real, real>');
   const same = compile(ce.box(['Equal', 'P', 'Q']));
-  same.success; // ➔ true (0.195.2: false)
+  same.success; // ➔ true (0.195.1: false)
   same.run({ P: [1, 2], Q: [1, 2] }); // ➔ true
   same.run({ P: [1, 2], Q: [1, 3] }); // ➔ false
   ```
@@ -10255,7 +10678,7 @@ not available for this run, so there is no comparison with it.
   ce.declare('x', 'real');
   const curves = ['If', ['LessEqual', 0, 'x', 6], ['Add', 'x', ['List', 0, 4, 2]]];
   const f = compile(ce.box(['At', curves, 1]));
-  f.success;          // ➔ true (0.195.2: false)
+  f.success;          // ➔ true (0.195.1: false)
   f.run({ x: 1.5 });  // ➔ 1.5
   f.run({ x: 7 });    // ➔ NaN
   compile(ce.box(['Length', curves])).success; // ➔ false
@@ -10272,11 +10695,11 @@ not available for this run, so there is no comparison with it.
   ```js
   ce.assign('y', ce.parse('(x+1)^2'));
   ce.assign('f', ce.parse('x \\mapsto \\mathrm{Expand}(y)'));
-  ce.parse('f(2)').evaluate(); // ➔ x^2 + 2x + 1 (0.195.2: 9)
+  ce.parse('f(2)').evaluate(); // ➔ x^2 + 2x + 1 (0.195.1: 9)
 
   ce.assign('a', ce.parse('n + 1'));
   ce.parse('\\sum_{n=1}^{3} \\mathrm{Expand}(n a)').evaluate();
-  // ➔ 6n + 6, as without Expand (0.195.2: 20)
+  // ➔ 6n + 6, as without Expand (0.195.1: 20)
   ```
 
   A parameter, a local or an index that the operand itself names is still
@@ -10301,8 +10724,8 @@ not available for this run, so there is no comparison with it.
 
   ```ts
   const { value } = executeEpsil(ce, 'map(u => u + 1, [5, 6])');
-  value.json;  // ➔ ["List", 6, 7] (0.195.2: ["Map", ["Function", …], ["List", 5, 6]])
-  value.latex; // ➔ \bigl\lbrack6, 7\bigr\rbrack (0.195.2: \mathrm{Map}(u\mapsto u+1, …))
+  value.json;  // ➔ ["List", 6, 7] (0.195.1: ["Map", ["Function", …], ["List", 5, 6]])
+  value.latex; // ➔ \bigl\lbrack6, 7\bigr\rbrack (0.195.1: \mathrm{Map}(u\mapsto u+1, …))
   ```
 
   A range (`1..4`), a collection with no last element (`map(f, 1..oo)`) and a
@@ -10329,7 +10752,7 @@ not available for this run, so there is no comparison with it.
   ce.declare('x', 'real');
   ce.declare('y', 'real');
   compile(ce.box(['GCD', 'x', 'y']), { to: 'glsl' }).code;
-  // ➔ "_gpu_ir_rgcd(x, y)" (0.195.2: declined)
+  // ➔ "_gpu_ir_rgcd(x, y)" (0.195.1: declined)
   ```
 
   For operands with no such divisor (`GCD(3.14159, 2.71828)`), `evaluate()`
@@ -10484,32 +10907,6 @@ not available for this run, so there is no comparison with it.
   takes about 7% less time, and boxing `x ↦ x^2 + 1` about 5% less. The values
   are the same: a function made in an iteration still keeps the value of the
   index in that iteration.
-
-## 0.195.2 _2026-11-20_
-
-### New Features
-
-- **The fixit of an unclosed Epsil string can close it at the caret** (CE-1520).
-  A `Fixit` has an optional fourth element, a caret range `[start, end]` (both
-  ends included). The fixit of `string-literal-closing-delimiter-expected` for a
-  single-line string or a LaTeX island has one: the text after the opening
-  delimiter and after the last `\(…)` hole. An editor whose caret is in that
-  range inserts the delimiter at the caret: with the caret after `Buzz` in
-  `{ "Buzz| }`, the fix gives `{ "Buzz" }`, and with the caret at the end of
-  `{ "Buzz }|` it gives `{ "Buzz }"`. Outside the range, or in a host without a
-  caret, the fixit inserts at its range as before. A multiline string has no
-  caret range.
-
-### Behavior Changes
-
-- **Epsil completion offers only what the grammar admits there**.
-  `epsilCompletions()` reads the tokens before the offset: a name being declared
-  (`let ▮`, `for ▮`) and the place after a declared name or a type (`let a ▮`,
-  `let a: integer ▮`) get no items; `for i ▮` gets `in`, `if x { 1 } ▮` gets
-  `else`, and a complete expression on its line (`f(1) ▮`) gets `if`, `in` and
-  `is`, not the names and the statement keywords. `x is ▮` gets the types,
-  `type T is ▮` and `protocol P extends ▮` get the protocols, and a case pattern
-  of `match` gets no keyword other than `true` and `false`.
 
 ## 0.195.1 _2026-11-20_
 

@@ -803,6 +803,49 @@ const LOOKAHEAD_TOKEN_TO_STRING: Record<string, string> = {
   '<}>': '}',
 };
 
+/**
+ * The tokens of `tokens` from `start` that are matched against the
+ * triggers of the dictionary, at most `max` of them, each with the count of
+ * the tokens from `start` to it, included.
+ *
+ * A white space is left out, except as the first token, when it is before
+ * a `_` or a `^`, between a `_` or a `^` and its `{`, or inside the braced
+ * argument of a `_` or a `^`: LaTeX ignores it, and no trigger has one. So
+ * `\mathbb{R} ^ {> 0}` matches the trigger `\mathbb{R}^{>0}`. Another white
+ * space after a `_` or a `^` is kept, so that `x^ -y` keeps its reading and
+ * does not match the trigger `^-` (`Superminus`).
+ */
+function triggerTokens(
+  tokens: readonly LatexToken[],
+  start: number,
+  max: number
+): [token: LatexToken, count: number][] {
+  const result: [LatexToken, number][] = [];
+  // The brace depth inside the braced argument of a `_` or a `^`, or 0
+  // outside of one
+  let scriptDepth = 0;
+  let previous = '';
+  for (let i = start; result.length < max && i < tokens.length; i++) {
+    const token = tokens[i];
+    if (
+      i > start &&
+      token === '<space>' &&
+      (scriptDepth > 0 ||
+        tokens[i + 1] === '_' ||
+        tokens[i + 1] === '^' ||
+        ((previous === '_' || previous === '^') && tokens[i + 1] === '<{>'))
+    )
+      continue;
+    if (token === '<{>') {
+      if (scriptDepth > 0) scriptDepth += 1;
+      else if (previous === '_' || previous === '^') scriptDepth = 1;
+    } else if (token === '<}>' && scriptDepth > 0) scriptDepth -= 1;
+    previous = token;
+    result.push([token, i - start + 1]);
+  }
+  return result;
+}
+
 /** Commands that can be used with a middle delimiter */
 // const MIDDLE_DELIMITER_PREFIX = [
 //   '\\middle',
@@ -1268,6 +1311,11 @@ export class _Parser implements Parser {
   readonly diagnostics: CollectedDiagnostic[] | null;
   private _diagnosticSeq = 0;
 
+  // With diagnostics on, the tokens of the domain `S` of each membership
+  // `v \in S` that the parser read, keyed by the elements of the `Element`
+  // call (see `_membershipDomainSpan()`).
+  private readonly _membershipDomains: WeakMap<object, [number, number]> | null;
+
   // True when the diagnostics are collected only to apply
   // `onAmbiguity: 'error'` (the lenient grammar with `diagnostics` off). Then
   // only the `ambiguous-*` codes are kept, and the symbol lookups of the
@@ -1460,14 +1508,20 @@ export class _Parser implements Parser {
    * checkpoint — correct for binders whose bound names have no competing free
    * occurrence (`\mapsto`/`:=` parameters, quantified variables).
    *
-   * `bodyStart` / `declSpans` are given as **token** indices and mapped to char
-   * offsets here. Diagnostics-only — never affects parse output.
+   * A reference inside one of the `keepSpans` stays flagged even when it is
+   * in the body: the domain `[0, x]` of the set-builder
+   * `\{x \mid x \in [0, x]\}` reads the enclosing scope.
+   *
+   * `bodyStart` / `declSpans` / `keepSpans` are given as **token** indices and
+   * mapped to char offsets here. Diagnostics-only — never affects parse
+   * output.
    */
   _pruneUndeclared(
     names: Iterable<string>,
     checkpoint: number,
     bodyStartToken?: number,
-    declSpanTokens?: readonly [number, number][]
+    declSpanTokens?: readonly [number, number][],
+    keepSpanTokens?: readonly [number, number][]
   ): void {
     if (this.diagnostics === null) return;
     const set = names instanceof Set ? names : new Set(names);
@@ -1490,6 +1544,9 @@ export class _Parser implements Parser {
     const declSpans = (declSpanTokens ?? []).map(
       ([a, b]) => [toOffset(a), toOffset(b)] as const
     );
+    const keepSpans = (keepSpanTokens ?? []).map(
+      ([a, b]) => [toOffset(a), toOffset(b)] as const
+    );
 
     const d = this.diagnostics;
     let w = 0;
@@ -1504,11 +1561,29 @@ export class _Parser implements Parser {
       if (isBoundName) {
         const inBody = e.start >= bodyStart;
         const inDecl = declSpans.some(([a, b]) => e.start >= a && e.start < b);
-        if (inBody || inDecl) continue; // drop bound reference
+        const kept = keepSpans.some(([a, b]) => e.start >= a && e.start < b);
+        if ((inBody || inDecl) && !kept) continue; // drop bound reference
       }
       d[w++] = e;
     }
     d.length = w;
+  }
+
+  _recordMembershipDomain(
+    membership: MathJsonExpression,
+    startToken: number,
+    endToken: number
+  ): void {
+    if (this._membershipDomains === null) return;
+    const fn = functionElements(membership);
+    if (fn !== null) this._membershipDomains.set(fn, [startToken, endToken]);
+  }
+
+  _membershipDomainSpan(
+    membership: MathJsonExpression
+  ): [number, number] | undefined {
+    const fn = functionElements(membership);
+    return fn === null ? undefined : this._membershipDomains?.get(fn);
   }
 
   /**
@@ -1712,7 +1787,12 @@ export class _Parser implements Parser {
     id: MathJsonSymbol,
     purpose?: 'indexed-base'
   ):
-    | { type: BoxedType; subscriptEvaluate?: boolean; inferred?: boolean }
+    | {
+        type: BoxedType;
+        subscriptEvaluate?: boolean;
+        inferred?: boolean;
+        definedFunction?: boolean;
+      }
     | undefined {
     // Parser-local bindings shadow the ambient environment
     let table: SymbolTable | null = this.symbolTable;
@@ -1943,6 +2023,7 @@ export class _Parser implements Parser {
       options.strict === false && options.onAmbiguity === 'error';
     this._ambiguityOnly = ambiguityErrors && !options.diagnostics;
     this.diagnostics = options.diagnostics || ambiguityErrors ? [] : null;
+    this._membershipDomains = options.diagnostics ? new WeakMap() : null;
     this._exprSpans = ambiguityErrors ? new WeakMap() : null;
     this._primitiveSpans = ambiguityErrors ? [] : null;
     this._exprLatex = options.preserveLatex ? new WeakMap() : null;
@@ -2273,10 +2354,11 @@ export class _Parser implements Parser {
    *
    * `[empty, '\\sqrt', '\\sqrt{', '\\sqrt{2', '\\sqrt{2}']`
    *
-   * A white-space token directly before a `_` adds nothing to the strings,
-   * and no entry ends at it: LaTeX ignores that space, so `\mathbb{R} _{>0}`
-   * matches the trigger `\mathbb{R}_{>0}` as `\mathbb{R}_{>0}` does. The
-   * count of an entry includes the skipped space.
+   * A white-space token around a script, as `triggerTokens()` says, adds
+   * nothing to the strings, and no entry ends at it: LaTeX ignores that
+   * space, so `\mathbb{R} _{> 0}` matches the trigger `\mathbb{R}_{>0}` as
+   * `\mathbb{R}_{>0}` does. The count of an entry includes the skipped
+   * space.
    *
    */
   lookAhead(): [count: number, tokens: string][] {
@@ -2301,21 +2383,11 @@ export class _Parser implements Parser {
     // the token slice from scratch for each length.
     let s = '';
     let sep = '';
-    // `matched` counts the tokens that add to the strings: at most `maxN`
-    let matched = 0;
-    for (
-      let i = 0;
-      matched < maxN && this.index + i < this._tokens.length;
-      i++
-    ) {
-      const token = this._tokens[this.index + i];
-      // Skip a white space before a `_` (not the first token)
-      if (
-        i > 0 &&
-        token === '<space>' &&
-        this._tokens[this.index + i + 1] === '_'
-      )
-        continue;
+    for (const [token, count] of triggerTokens(
+      this._tokens,
+      this.index,
+      maxN
+    )) {
       const segment = LOOKAHEAD_TOKEN_TO_STRING[token] ?? token;
       // If the segment begins with a char that *could* be in a command
       // name, insert the pending separator (see `joinLatex()`)
@@ -2323,8 +2395,7 @@ export class _Parser implements Parser {
       // If the segment ends in a command, add a space before the next one
       sep = /\\[a-zA-Z]+\*?$/.test(segment) ? ' ' : '';
       s += segment;
-      matched += 1;
-      result.push([i + 1, s]);
+      result.push([count, s]);
     }
     // Entries are ordered by decreasing token count
     result.reverse();
@@ -5112,6 +5183,8 @@ export class _Parser implements Parser {
       continuationRanges.add(out as object);
     const span = this._exprSpans?.get(fn);
     if (span !== undefined) this._exprSpans!.set(copy, span);
+    const domain = this._membershipDomains?.get(fn);
+    if (domain !== undefined) this._membershipDomains!.set(copy, domain);
     this._latexCopied(e, out);
     return out;
   }
@@ -5205,6 +5278,8 @@ export class _Parser implements Parser {
         continuationRanges.add(out as object);
       const span = this._exprSpans?.get(fn);
       if (span !== undefined) this._exprSpans!.set(copy, span);
+      const domain = this._membershipDomains?.get(fn);
+      if (domain !== undefined) this._membershipDomains!.set(copy, domain);
       this._latexCopied(e, out);
       return out;
     };
@@ -5242,20 +5317,21 @@ export class _Parser implements Parser {
   ): MathJsonExpression | null {
     const start = this.index;
     if (base.length === 0) return null;
-    const max = Math.min(
-      (this._dictionary.triggerStartMax.get(base[0]) ?? 0) - base.length,
-      this._tokens.length - start
+    const ahead = triggerTokens(
+      this._tokens,
+      start,
+      (this._dictionary.triggerStartMax.get(base[0]) ?? 0) - base.length
     );
-    for (let n = max; n >= 1; n--) {
+    for (let n = ahead.length; n >= 1; n--) {
       const trigger = tokensToString([
         ...base,
-        ...this._tokens.slice(start, start + n),
+        ...ahead.slice(0, n).map(([token]) => token),
       ]);
       for (const def of [
         ...(this._dictionary.symbolByTrigger.get(trigger) ?? []),
         ...(this._dictionary.expressionByTrigger.get(trigger) ?? []),
       ]) {
-        this.index = start + n;
+        this.index = start + ahead[n - 1][1];
         const result =
           typeof def.parse === 'function'
             ? def.parse(this, undefined)
